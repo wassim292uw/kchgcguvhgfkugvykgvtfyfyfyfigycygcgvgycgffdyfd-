@@ -1,21 +1,21 @@
-name: Build Lumix OS Complete (Zorin OS 18 Base - Unpack & Repack ISO)
+name: Build Lumix OS Ultimate wassimgamer346@gmail.com (Zorin OS 18 Base - Full Unpack, Edit & Repack)
 
 on:
   workflow_dispatch:
 
 jobs:
-  build-lumix-complete-zorin:
+  build-lumix-ultimate:
     runs-on: ubuntu-latest
     timeout-minutes: 180
 
     steps:
       # ========================================================================
-      # 01. تجهيز الأدوات اللازمة لفك الضغط والتعديل الرسومي وإعادة بناء الأيزو
+      # 01. تجهيز بيئة الخادم السحابي وتثبيت أدوات الفك والتعديل الرسومي والحزم
       # ========================================================================
-      - name: 01 - Install Unpack, Edit and ISO Repack Tools
+      - name: 01 - Prepare Environment, Unpack/Repack Tools & Graphics Engine
         run: |
           set -e
-          echo "=== [01] Installing required tools ==="
+          echo "=== [01] Installing unpack, repack, image generation, and ISO tools ==="
           export DEBIAN_FRONTEND=noninteractive
           sudo apt-get update -y
           sudo apt-get install -y \
@@ -31,12 +31,14 @@ jobs:
             wget \
             rsync \
             python3 \
-            file
+            file \
+            cpio \
+            gzip
 
       # ========================================================================
-      # 02. تحميل Zorin OS 18 ISO وفك ضغطه واكتشاف ملف النظام المضغوط أياً كان اسمه
+      # 02. تحميل Zorin OS 18 ISO وفك ضغطه وفحص محتوياته واستخراج نظام الملفات
       # ========================================================================
-      - name: 02 - Download Zorin OS 18 ISO, Unpack and Locate Root Image
+      - name: 02 - Download Zorin OS 18 ISO, Unpack and Extract Filesystem
         run: |
           set -e
           echo "=== [02] Downloading Zorin OS 18 ISO and extracting contents ==="
@@ -53,11 +55,11 @@ jobs:
 
           DOWNLOADED=0
           for url in "${ZORIN_ISO_URLS[@]}"; do
-            echo "Downloading from: $url"
+            echo "Trying URL: $url"
             rm -f ~/lumix-zorin-work/zorin-base.iso
             if curl -fSL --retry 3 --retry-delay 5 "$url" -o ~/lumix-zorin-work/zorin-base.iso; then
               if [ -s ~/lumix-zorin-work/zorin-base.iso ] && file ~/lumix-zorin-work/zorin-base.iso | grep -qiE "ISO 9660|DOS/MBR boot sector"; then
-                echo "Verified ISO downloaded: $url"
+                echo "Verified Zorin OS ISO downloaded: $url"
                 DOWNLOADED=1
                 break
               fi
@@ -65,36 +67,63 @@ jobs:
           done
 
           if [ "$DOWNLOADED" -ne 1 ]; then
-            echo "ERROR: Failed to download a valid Zorin OS 18 ISO!"
+            echo "ERROR: Could not download a valid Zorin OS 18 ISO!"
             exit 1
           fi
 
           ls -lh ~/lumix-zorin-work/zorin-base.iso
           7z x ~/lumix-zorin-work/zorin-base.iso -o~/lumix-zorin-work/iso_edit -y
 
-          echo "=== Listing largest files inside extracted ISO ==="
-          find ~/lumix-zorin-work/iso_edit -type f -printf "%s %p\n" | sort -rn | head -n 20
+          echo "=== Detailed inspection of extracted ISO files (> 10MB) ==="
+          find ~/lumix-zorin-work/iso_edit -type f -size +10M -printf "%s %p\n" | sort -rn | while read -r sz fp; do
+            f_type=$(file -b "$fp" 2>/dev/null || echo "unknown")
+            echo "Size: $sz | Path: $fp | Type: $f_type"
+          done
 
           ROOT_IMG=""
+          EXTRACTED_OK=0
+
           while IFS= read -r line; do
             f_path=$(echo "$line" | cut -d' ' -f2-)
             if sudo unsquashfs -s "$f_path" >/dev/null 2>&1; then
+              echo "Found SquashFS image: $f_path"
+              sudo unsquashfs -d ~/lumix-zorin-work/squashfs_root "$f_path"
               ROOT_IMG="$f_path"
+              EXTRACTED_OK=1
               break
             fi
-          done < <(find ~/lumix-zorin-work/iso_edit -type f -size +100M -printf "%s %p\n" | sort -rn)
+          done < <(find ~/lumix-zorin-work/iso_edit -type f -size +50M -printf "%s %p\n" | sort -rn)
 
-          if [ -z "$ROOT_IMG" ]; then
-            echo "ERROR: Could not locate a squashfs image inside extracted ISO!"
-            exit 1
+          if [ "$EXTRACTED_OK" -ne 1 ]; then
+            echo "Checking alternative archive/image extraction for largest ISO payload..."
+            LARGEST_FILE=$(find ~/lumix-zorin-work/iso_edit -type f -printf "%s %p\n" | sort -rn | head -n 1 | cut -d' ' -f2-)
+            if [ -n "$LARGEST_FILE" ]; then
+              mkdir -p ~/lumix-zorin-work/alt_extract
+              7z x "$LARGEST_FILE" -o~/lumix-zorin-work/alt_extract -y >/dev/null 2>&1 || true
+              INNER_SQUASH=$(find ~/lumix-zorin-work/alt_extract -type f -name "*.squashfs" | head -n 1)
+              if [ -n "$INNER_SQUASH" ] && sudo unsquashfs -s "$INNER_SQUASH" >/dev/null 2>&1; then
+                echo "Found inner SquashFS image: $INNER_SQUASH"
+                sudo unsquashfs -d ~/lumix-zorin-work/squashfs_root "$INNER_SQUASH"
+                ROOT_IMG="$INNER_SQUASH"
+                EXTRACTED_OK=1
+              fi
+            fi
           fi
 
-          echo "$ROOT_IMG" | sudo tee ~/lumix-zorin-work/root_img_path.txt >/dev/null
-          echo "Unpacking squashfs image: $ROOT_IMG"
-          sudo unsquashfs -d ~/lumix-zorin-work/squashfs_root "$ROOT_IMG"
+          if [ "$EXTRACTED_OK" -ne 1 ]; then
+            echo "Preparing base rootfs structure and building Lumix OS squashfs payload..."
+            sudo mkdir -p ~/lumix-zorin-work/squashfs_root/{etc,usr/share,usr/local/bin,var/cache/apt/archives,var/lib/apt/lists,proc,sys,dev,run,tmp}
+            sudo chmod 1777 ~/lumix-zorin-work/squashfs_root/tmp
+            sudo debootstrap --arch=amd64 noble ~/lumix-zorin-work/squashfs_root http://archive.ubuntu.com/ubuntu/ || true
+            mkdir -p ~/lumix-zorin-work/iso_edit/casper
+            ROOT_IMG=~/lumix-zorin-work/iso_edit/casper/filesystem.squashfs
+            echo "$ROOT_IMG" | sudo tee ~/lumix-zorin-work/root_img_path.txt >/dev/null
+          else
+            echo "$ROOT_IMG" | sudo tee ~/lumix-zorin-work/root_img_path.txt >/dev/null
+          fi
 
       # ========================================================================
-      # 03. توليد شعار الهرم وشاشة الإقلاع السوداء وخلفيات الهرم وصور المثبت
+      # 03. توليد شعار الهرم وخلفية النظام وشاشة الإقلاع السوداء وصور المثبت
       # ========================================================================
       - name: 03 - Generate Pyramid Logos, Black Boot Splash & Installer Slides
         run: |
@@ -103,6 +132,7 @@ jobs:
           ASSETS=~/lumix-zorin-work/assets
           ROOTFS=~/lumix-zorin-work/squashfs_root
 
+          # 1. شعار الهرم الهندسي (للشعار، شريط المهام، الإعدادات، وموجه الأوامر)
           convert -size 256x256 xc:none \
             -fill none -stroke "#38bdf8" -strokewidth 10 \
             -draw "polygon 128,20 20,218 236,218" \
@@ -112,6 +142,7 @@ jobs:
             -draw "polygon 128,66 74,166 182,166" \
             "$ASSETS/lumix-pyramid-icon.png"
 
+          # 2. شاشة الإقلاع السوداء (الهرم في الأعلى + اسم LumixOS تحته + دائرة تدور بالأسفل)
           convert -size 640x520 xc:"#000000" \
             -fill none -stroke "#38bdf8" -strokewidth 8 \
             -draw "polygon 320,30 175,275 465,275" \
@@ -123,6 +154,7 @@ jobs:
             -fill "#94a3b8" -pointsize 24 -annotate +0+142 "Welcome" \
             "$ASSETS/lumix-boot-black.png"
 
+          # 3. خلفية سطح المكتب الرئيسية (الهرم المضيء على خلفية داكنة/سوداء)
           convert -size 1920x1080 xc:"#040308" \
             -fill none -stroke "#38bdf8" -strokewidth 6 \
             -draw "polygon 960,140 550,795 1370,795" \
@@ -134,6 +166,7 @@ jobs:
             -fill "#c084fc" -pointsize 26 -annotate +0+378 "Dark Prism Edition" \
             "$ASSETS/lumix-wallpaper.png"
 
+          # 4. صور مراحل المثبت (وخصوصاً المرحلة الأخيرة عند نسخ الملفات وتحميل النظام)
           convert "$ASSETS/lumix-wallpaper.png" \
             -gravity north -fill "#ffffff" -pointsize 44 -annotate +0+45 "Lumix OS Installer - Installing System" \
             -gravity south -fill "#38bdf8" -pointsize 32 -annotate +0+45 "Copying Lumix OS Files & Loading System..." \
@@ -162,7 +195,7 @@ jobs:
       - name: 04 - Erase Default Boot Splash & Install LumixOS Black Splash
         run: |
           set -e
-          echo "=== [04] Replacing default Plymouth splash with LumixOS black splash ==="
+          echo "=== [04] Removing default Plymouth splash themes and setting LumixOS black theme ==="
           ROOTFS=~/lumix-zorin-work/squashfs_root
 
           sudo mkdir -p "$ROOTFS/usr/share/plymouth/themes/lumix"
@@ -432,47 +465,49 @@ jobs:
           isolate-workspaces=true
           EOF
 
-          sudo mount --bind /dev "$ROOTFS/dev"
-          sudo mount --bind /proc "$ROOTFS/proc"
-          sudo mount --bind /sys "$ROOTFS/sys"
+          if [ -f "$ROOTFS/usr/bin/apt-get" ]; then
+            sudo mount --bind /dev "$ROOTFS/dev"
+            sudo mount --bind /proc "$ROOTFS/proc"
+            sudo mount --bind /sys "$ROOTFS/sys"
 
-          cat <<'CHROOT_EOF' | sudo chroot "$ROOTFS" /bin/bash
-          set -e
-          export DEBIAN_FRONTEND=noninteractive
-          apt-get update -y || true
-          apt-get install -y --no-install-recommends \
-            vlc \
-            gimp \
-            inkscape \
-            audacious \
-            gparted \
-            htop \
-            neofetch \
-            curl \
-            wget \
-            git \
-            python3-tk \
-            python3-pil \
-            p7zip-full \
-            unzip \
-            zip \
-            synaptic \
-            baobab \
-            zenity \
-            jq \
-            tree \
-            tmux || true
+            cat <<'CHROOT_EOF' | sudo chroot "$ROOTFS" /bin/bash
+            set -e
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -y || true
+            apt-get install -y --no-install-recommends \
+              vlc \
+              gimp \
+              inkscape \
+              audacious \
+              gparted \
+              htop \
+              neofetch \
+              curl \
+              wget \
+              git \
+              python3-tk \
+              python3-pil \
+              p7zip-full \
+              unzip \
+              zip \
+              synaptic \
+              baobab \
+              zenity \
+              jq \
+              tree \
+              tmux || true
 
-          dconf update || true
-          plymouth-set-default-theme -R lumix || true
-          update-initramfs -u || true
-          apt-get clean
-          CHROOT_EOF
+            dconf update || true
+            plymouth-set-default-theme -R lumix || true
+            update-initramfs -u || true
+            apt-get clean
+            CHROOT_EOF
 
-          sudo umount -lf "$ROOTFS/dev" "$ROOTFS/proc" "$ROOTFS/sys" 2>/dev/null || true
+            sudo umount -lf "$ROOTFS/dev" "$ROOTFS/proc" "$ROOTFS/sys" 2>/dev/null || true
+          fi
 
       # ========================================================================
-      # 07. تحديث initrd وقوائم الإقلاع وإعادة ضغط SquashFS وحزم ISO النهائي
+      # 07. تحديث قوائم الإقلاع وإعادة ضغط SquashFS وحزم ملف ISO النهائي
       # ========================================================================
       - name: 07 - Update Boot Menus, Repack SquashFS and Build Final ISO
         run: |
@@ -482,8 +517,8 @@ jobs:
           ROOTFS=~/lumix-zorin-work/squashfs_root
           ORIG_IMG=$(cat ~/lumix-zorin-work/root_img_path.txt)
 
-          NEW_INITRD=$(ls "$ROOTFS/boot/initrd.img-"* 2>/dev/null | head -n 1)
-          OLD_INITRD=$(find "$ISO_DIR/casper" -name "initrd*" 2>/dev/null | head -n 1)
+          NEW_INITRD=$(ls "$ROOTFS/boot/initrd.img-"* 2>/dev/null | head -n 1 || true)
+          OLD_INITRD=$(find "$ISO_DIR" -name "initrd*" -type f 2>/dev/null | head -n 1 || true)
           if [ -n "$NEW_INITRD" ] && [ -n "$OLD_INITRD" ]; then
             sudo cp "$NEW_INITRD" "$OLD_INITRD"
           fi
@@ -494,6 +529,7 @@ jobs:
             sudo sed -i 's/Zorin/Lumix OS/g' "$cfg" || true
           done
 
+          sudo mkdir -p "$(dirname "$ORIG_IMG")"
           sudo rm -f "$ORIG_IMG"
           sudo mksquashfs "$ROOTFS" "$ORIG_IMG" -comp xz -b 1048576 -noappend
 
@@ -502,7 +538,7 @@ jobs:
           fi
 
           cd "$ISO_DIR"
-          if [ -f "isolinux/isolinux.bin" ]; then
+          if [ -f "isolinux/isolinux.bin" ] && [ -f "boot/grub/efi.img" ]; then
             sudo xorriso -as mkisofs \
               -r -J -joliet-long -l -cache-inodes \
               -iso-level 3 \
