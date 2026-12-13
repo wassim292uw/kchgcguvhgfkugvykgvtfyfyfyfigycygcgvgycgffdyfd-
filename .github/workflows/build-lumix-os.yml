@@ -1,21 +1,21 @@
-name: Build Lumix OS Complete ISO (Unpack - Edit - Repack)
+name: Build Lumix OS (Official Zorin OS Base - Unpack & Repack ISO)
 
 on:
   workflow_dispatch:
 
 jobs:
-  build-lumix-complete:
+  build-lumix-zorin-iso:
     runs-on: ubuntu-latest
     timeout-minutes: 180
 
     steps:
       # ========================================================================
-      # 01. تجهيز بيئة الخادم السحابي وأدوات فك الضغط والرسوميات وحزم ISO
+      # 01. تجهيز الأدوات اللازمة لفك ضغط ISO و SquashFS والتعديل وإعادة الحزم
       # ========================================================================
-      - name: 01 - Prepare Environment and Unpack/Repack Tools
+      - name: 01 - Install Unpack, Root-Edit and ISO Repack Tools
         run: |
           set -e
-          echo "=== [01] Installing unpack, image generation, and ISO build tools ==="
+          echo "=== [01] Installing unpack, image editing, and ISO repack tools ==="
           export DEBIAN_FRONTEND=noninteractive
           sudo apt-get update -y
           sudo apt-get install -y \
@@ -34,39 +34,63 @@ jobs:
             file
 
       # ========================================================================
-      # 02. تحميل ملف ISO الأساسي وفك ضغطه واستخراج نظام الملفات SquashFS
+      # 02. تحميل ملف Zorin OS ISO الرسمي وفك ضغطه واستخراج filesystem.squashfs
       # ========================================================================
-      - name: 02 - Download Base ISO, Extract Contents and Unpack SquashFS
+      - name: 02 - Download Official Zorin OS ISO, Unpack & Extract SquashFS
         run: |
           set -e
-          echo "=== [02] Downloading base ISO and extracting filesystem ==="
-          sudo rm -rf ~/lumix-workspace
-          mkdir -p ~/lumix-workspace/iso_edit ~/lumix-workspace/squashfs_root ~/lumix-workspace/assets
+          echo "=== [02] Downloading Zorin OS Core 64-bit ISO and extracting filesystem ==="
+          sudo rm -rf ~/lumix-zorin-work
+          mkdir -p ~/lumix-zorin-work/iso_edit ~/lumix-zorin-work/squashfs_root ~/lumix-zorin-work/assets
 
-          BASE_ISO_URL="https://cdimage.debian.org/cdimage/archive/12.8.0-live/amd64/iso-hybrid/debian-live-12.8.0-amd64-xfce.iso"
-          curl -fSL --retry 5 --retry-delay 5 "$BASE_ISO_URL" -o ~/lumix-workspace/base.iso
+          ZORIN_URLS=(
+            "https://mirrors.edge.kernel.org/zorinos-isos/17/Zorin-OS-17.2-Core-64-bit.iso"
+            "https://mirrors.edge.kernel.org/zorinos-isos/17/Zorin-OS-17.1-Core-64-bit.iso"
+            "https://mirrors.edge.kernel.org/zorinos-isos/17/Zorin-OS-17-Core-64-bit.iso"
+            "https://free.nchc.org.tw/zorinos-isos/17/Zorin-OS-17.2-Core-64-bit.iso"
+            "https://mirror.kumi.systems/zorinos-isos/17/Zorin-OS-17.2-Core-64-bit.iso"
+          )
 
-          7z x ~/lumix-workspace/base.iso -o~/lumix-workspace/iso_edit -y
+          DOWNLOADED=0
+          for url in "${ZORIN_URLS[@]}"; do
+            echo "Trying Zorin OS ISO mirror: $url"
+            rm -f ~/lumix-zorin-work/zorin-base.iso
+            if curl -fSL --retry 3 --retry-delay 5 "$url" -o ~/lumix-zorin-work/zorin-base.iso; then
+              if [ -s ~/lumix-zorin-work/zorin-base.iso ] && file ~/lumix-zorin-work/zorin-base.iso | grep -qiE "ISO 9660|DOS/MBR boot sector"; then
+                echo "Successfully downloaded Zorin OS ISO from: $url"
+                DOWNLOADED=1
+                break
+              fi
+            fi
+          done
 
-          SQUASH_FILE=$(find ~/lumix-workspace/iso_edit -name "*.squashfs" | head -n 1)
-          if [ -z "$SQUASH_FILE" ]; then
-            echo "ERROR: Could not locate squashfs image inside extracted ISO!"
+          if [ "$DOWNLOADED" -ne 1 ]; then
+            echo "ERROR: Could not download Zorin OS ISO from mirrors!"
             exit 1
           fi
-          echo "Extracting squashfs from: $SQUASH_FILE"
-          sudo unsquashfs -d ~/lumix-workspace/squashfs_root "$SQUASH_FILE"
+
+          ls -lh ~/lumix-zorin-work/zorin-base.iso
+          7z x ~/lumix-zorin-work/zorin-base.iso -o~/lumix-zorin-work/iso_edit -y
+
+          SQUASH_FILE=$(find ~/lumix-zorin-work/iso_edit -name "*.squashfs" | head -n 1)
+          if [ -z "$SQUASH_FILE" ]; then
+            echo "ERROR: filesystem.squashfs not found inside Zorin OS ISO!"
+            exit 1
+          fi
+          echo "Extracting Zorin OS squashfs: $SQUASH_FILE"
+          sudo unsquashfs -d ~/lumix-zorin-work/squashfs_root "$SQUASH_FILE"
 
       # ========================================================================
-      # 03. توليد شعار الهرم وخلفية النظام وشاشة الإقلاع السوداء وشرائح المثبت
+      # 03. توليد شعار الهرم وخلفية النظام وشاشة الإقلاع السوداء وصور المثبت
       # ========================================================================
-      - name: 03 - Generate Pyramid Assets, Black Boot Splash & Installer Slides
+      - name: 03 - Generate Pyramid Logos, Black Boot Splash & Installer Slides
         run: |
           set -e
-          echo "=== [03] Generating Lumix OS pyramid artwork and boot/installer visuals ==="
-          ASSETS=~/lumix-workspace/assets
-          ROOTFS=~/lumix-workspace/squashfs_root
+          echo "=== [03] Generating Lumix OS pyramid visuals ==="
+          ASSETS=~/lumix-zorin-work/assets
+          ROOTFS=~/lumix-zorin-work/squashfs_root
 
-          # 1. شعار الهرم الهندسي المتوهج (للشعار، شريط المهام، الإعدادات، وموجه الأوامر)
+          # 1. شعار الهرم الشفاف (للشعار، شريط المهام، الإعدادات، وموجه الأوامر)
           convert -size 256x256 xc:none \
             -fill none -stroke "#38bdf8" -strokewidth 10 \
             -draw "polygon 128,20 20,218 236,218" \
@@ -76,7 +100,7 @@ jobs:
             -draw "polygon 128,66 74,166 182,166" \
             "$ASSETS/lumix-pyramid-icon.png"
 
-          # 2. شاشة الإقلاع السوداء الكاملة (الهرم في الأعلى + اسم LumixOS تحته + دائرة التحميل بالأسفل)
+          # 2. شاشة الإقلاع السوداء (الهرم في الأعلى + اسم LumixOS تحته + دائرة تدور بالأسفل)
           convert -size 640x520 xc:"#000000" \
             -fill none -stroke "#38bdf8" -strokewidth 8 \
             -draw "polygon 320,30 175,275 465,275" \
@@ -88,7 +112,7 @@ jobs:
             -fill "#94a3b8" -pointsize 24 -annotate +0+142 "Welcome" \
             "$ASSETS/lumix-boot-black.png"
 
-          # 3. خلفية سطح المكتب الرئيسية (الهرم المتوهج على خلفية داكنة/سوداء)
+          # 3. خلفية سطح المكتب الرئيسية (الهرم المضيء على خلفية داكنة/سوداء)
           convert -size 1920x1080 xc:"#040308" \
             -fill none -stroke "#38bdf8" -strokewidth 6 \
             -draw "polygon 960,140 550,795 1370,795" \
@@ -100,7 +124,7 @@ jobs:
             -fill "#c084fc" -pointsize 26 -annotate +0+378 "Dark Prism Edition" \
             "$ASSETS/lumix-wallpaper.png"
 
-          # 4. صور مراحل المثبت (بما فيها المرحلة الأخيرة عند نسخ الملفات وتحميل النظام)
+          # 4. صور شرائح المثبت (بما فيها المرحلة الأخيرة عند نسخ الملفات وتحميل النظام)
           convert "$ASSETS/lumix-wallpaper.png" \
             -gravity north -fill "#ffffff" -pointsize 44 -annotate +0+45 "Lumix OS Installer - Installing System" \
             -gravity south -fill "#38bdf8" -pointsize 32 -annotate +0+45 "Copying Lumix OS Files & Loading System..." \
@@ -111,27 +135,24 @@ jobs:
             -gravity south -fill "#c084fc" -pointsize 32 -annotate +0+45 "Lumix OS Installation Complete" \
             "$ASSETS/installer-stage-done.png"
 
-          # نسخ الأصول إلى مسارات النظام داخل squashfs
           sudo mkdir -p \
             "$ROOTFS/usr/share/backgrounds/lumix" \
             "$ROOTFS/usr/share/pixmaps/lumix" \
             "$ROOTFS/usr/share/plymouth/themes/lumix" \
-            "$ROOTFS/usr/share/installer/lumix/slides"
+            "$ROOTFS/usr/share/ubiquity-slideshow/slides"
 
           sudo cp "$ASSETS/lumix-wallpaper.png" "$ROOTFS/usr/share/backgrounds/lumix/lumix-wallpaper.png"
           sudo cp "$ASSETS/lumix-pyramid-icon.png" "$ROOTFS/usr/share/pixmaps/lumix/lumix-pyramid.png"
           sudo cp "$ASSETS/lumix-boot-black.png" "$ROOTFS/usr/share/plymouth/themes/lumix/splash.png"
-          sudo cp "$ASSETS/installer-stage-final.png" "$ROOTFS/usr/share/installer/lumix/slides/stage-final.png"
-          sudo cp "$ASSETS/installer-stage-done.png" "$ROOTFS/usr/share/installer/lumix/slides/stage-done.png"
 
       # ========================================================================
-      # 04. مسح شاشة الإقلاع الافتراضية وتفعيل شاشة LumixOS السوداء بالدائرة الدوارة
+      # 04. مسح شاشة إقلاع Zorin القديمة وتفعيل شاشة LumixOS السوداء بالدائرة الدوارة
       # ========================================================================
-      - name: 04 - Erase Default Boot Themes & Install LumixOS Black Splash
+      - name: 04 - Erase Default Zorin Boot Splash & Install LumixOS Black Splash
         run: |
           set -e
-          echo "=== [04] Removing default boot themes and setting LumixOS black splash ==="
-          ROOTFS=~/lumix-workspace/squashfs_root
+          echo "=== [04] Replacing Zorin Plymouth splash with LumixOS black pyramid splash ==="
+          ROOTFS=~/lumix-zorin-work/squashfs_root
 
           sudo find "$ROOTFS/usr/share/plymouth/themes" -mindepth 1 -maxdepth 1 \
             ! -name "lumix" ! -name "details" ! -name "text" -exec rm -rf {} + 2>/dev/null || true
@@ -178,46 +199,58 @@ jobs:
           Plymouth.SetRefreshFunction(refresh_callback);
           EOF
 
+          sudo mkdir -p "$ROOTFS/etc/alternatives"
+          sudo ln -sf /usr/share/plymouth/themes/lumix/lumix.plymouth "$ROOTFS/etc/alternatives/default.plymouth"
+
       # ========================================================================
-      # 05. تغيير النظام من الجذور (الاسم والشعار في الإعدادات والملفات) وحذف القديم
+      # 05. تغيير النظام من الجذور (الاسم والشعار في الإعدادات والمثبت وموجه الأوامر)
       # ========================================================================
-      - name: 05 - Root-Level Rebranding, Old Wallpapers/Icons Cleanup & Terminal Rename
+      - name: 05 - Deep Root Rebranding (Erase Zorin Name/Logos & Rebrand Installer)
         run: |
           set -e
-          echo "=== [05] Rebranding system identity, logos, wallpapers, and terminal ==="
-          ROOTFS=~/lumix-workspace/squashfs_root
-          ASSETS=~/lumix-workspace/assets
+          echo "=== [05] Deep root rebranding from Zorin OS to Lumix OS ==="
+          ROOTFS=~/lumix-zorin-work/squashfs_root
+          ASSETS=~/lumix-zorin-work/assets
 
-          # حذف الخلفيات القديمة والصور غير المرغوبة وتثبيت خلفية الهرم فقط
-          sudo rm -rf "$ROOTFS/usr/share/backgrounds/xfce/"* \
-                      "$ROOTFS/usr/share/backgrounds/images/"* \
-                      "$ROOTFS/usr/share/desktop-base/"*wallpaper* 2>/dev/null || true
-          sudo mkdir -p "$ROOTFS/usr/share/backgrounds/xfce"
-          sudo cp "$ASSETS/lumix-wallpaper.png" "$ROOTFS/usr/share/backgrounds/xfce/lumix-wallpaper.png"
+          # 1. مسح كل خلفيات Zorin و Ubuntu القديمة وتثبيت خلفية الهرم فقط
+          sudo rm -rf "$ROOTFS/usr/share/backgrounds/"*.jpg \
+                      "$ROOTFS/usr/share/backgrounds/"*.png \
+                      "$ROOTFS/usr/share/backgrounds/zorin"* \
+                      "$ROOTFS/usr/share/backgrounds/ubuntu"* 2>/dev/null || true
+          sudo cp "$ASSETS/lumix-wallpaper.png" "$ROOTFS/usr/share/backgrounds/lumix-wallpaper.png"
 
-          # استبدال شعارات التوزيعة القديمة في الإعدادات و pixmaps و desktop-base بشعار الهرم
-          for logo_path in \
-            "$ROOTFS/usr/share/pixmaps/debian-logo.png" \
+          # استبدال أي صورة خلفية متبقية داخل /usr/share/backgrounds بصورة الهرم
+          sudo find "$ROOTFS/usr/share/backgrounds" -type f \( -name "*.jpg" -o -name "*.png" -o -name "*.webp" \) 2>/dev/null | while read -r bg; do
+            sudo cp "$ASSETS/lumix-wallpaper.png" "$bg" 2>/dev/null || true
+          done
+
+          # 2. استبدال شعارات Zorin في الإعدادات و pixmaps و icons بشعار الهرم
+          for logo_target in \
+            "$ROOTFS/usr/share/pixmaps/zorin-logo.png" \
+            "$ROOTFS/usr/share/pixmaps/ubuntu-logo.png" \
             "$ROOTFS/usr/share/pixmaps/distributor-logo.png" \
-            "$ROOTFS/usr/share/desktop-base/debian-logos/logo-text-version-64.png" \
-            "$ROOTFS/usr/share/desktop-base/debian-logos/logo-text-version-128.png" \
-            "$ROOTFS/usr/share/desktop-base/debian-logos/logo-text-version-256.png"; do
-            sudo mkdir -p "$(dirname "$logo_path")"
-            sudo cp "$ASSETS/lumix-pyramid-icon.png" "$logo_path" 2>/dev/null || true
+            "$ROOTFS/usr/share/gnome-control-center/pixmaps/distributor-logo.png"; do
+            sudo mkdir -p "$(dirname "$logo_target")"
+            sudo cp "$ASSETS/lumix-pyramid-icon.png" "$logo_target" 2>/dev/null || true
           done
 
-          sudo find "$ROOTFS/usr/share/icons" -name "distributor-logo*" -type f 2>/dev/null | while read -r icon_f; do
-            sudo cp "$ASSETS/lumix-pyramid-icon.png" "$icon_f" 2>/dev/null || true
+          sudo find "$ROOTFS/usr/share/icons" -name "distributor-logo*" -o -name "zorin-logo*" -o -name "start-here*" 2>/dev/null | while read -r icon_f; do
+            if [ -f "$icon_f" ]; then
+              sudo cp "$ASSETS/lumix-pyramid-icon.png" "$icon_f" 2>/dev/null || true
+            fi
           done
 
-          # تحديث ملفات هوية النظام
+          # 3. تغيير اسم النظام من الجذور في ملفات الهوية والإعدادات
           echo "lumix-os" | sudo tee "$ROOTFS/etc/hostname" >/dev/null
+
           cat <<'EOF' | sudo tee "$ROOTFS/etc/os-release" >/dev/null
           PRETTY_NAME="Lumix OS 1.0"
           NAME="Lumix OS"
           VERSION_ID="1.0"
           VERSION="1.0 (Lumix OS)"
+          VERSION_CODENAME=jammy
           ID=lumixos
+          ID_LIKE="ubuntu debian"
           LOGO=lumix-pyramid
           EOF
 
@@ -228,17 +261,42 @@ jobs:
           DISTRIB_DESCRIPTION="Lumix OS 1.0"
           EOF
 
-          # تحديث نصوص المثبت في مراحله خصوصاً المراحل الأخيرة
-          for dir in "$ROOTFS/etc" "$ROOTFS/usr/share/calamares" "$ROOTFS/usr/share/xfce4"; do
+          cat <<'EOF' | sudo tee "$ROOTFS/etc/issue" >/dev/null
+          Lumix OS 1.0 \n \l
+
+          EOF
+
+          cat <<'EOF' | sudo tee "$ROOTFS/etc/issue.net" >/dev/null
+          Lumix OS 1.0
+          EOF
+
+          if [ -f "$ROOTFS/etc/default/grub" ]; then
+            sudo sed -i 's/^GRUB_DISTRIBUTOR=.*/GRUB_DISTRIBUTOR="Lumix OS"/' "$ROOTFS/etc/default/grub"
+          fi
+
+          # 4. تعديل المثبت (Ubiquity) في كل مراحله وخاصة شرائح التثبيت الأخيرة وصورها
+          if [ -d "$ROOTFS/usr/share/ubiquity-slideshow" ]; then
+            sudo find "$ROOTFS/usr/share/ubiquity-slideshow" -type f \( -name "*.png" -o -name "*.jpg" \) 2>/dev/null | while read -r slide_img; do
+              sudo cp "$ASSETS/installer-stage-final.png" "$slide_img" 2>/dev/null || true
+            done
+            sudo find "$ROOTFS/usr/share/ubiquity-slideshow" -type f \( -name "*.html" -o -name "*.js" -o -name "*.css" \) 2>/dev/null | while read -r slide_txt; do
+              sudo sed -i 's/Zorin OS 17/Lumix OS 1.0/g' "$slide_txt" 2>/dev/null || true
+              sudo sed -i 's/Zorin OS/Lumix OS/g' "$slide_txt" 2>/dev/null || true
+              sudo sed -i 's/Zorin/Lumix OS/g' "$slide_txt" 2>/dev/null || true
+            done
+          fi
+
+          for dir in "$ROOTFS/etc" "$ROOTFS/usr/share/ubiquity" "$ROOTFS/usr/share/applications"; do
             if [ -d "$dir" ]; then
-              sudo find "$dir" -maxdepth 4 -type f \( -name "*.conf" -o -name "*.desc" -o -name "*.desktop" -o -name "*.xml" \) 2>/dev/null | while read -r f; do
-                sudo sed -i 's/Debian GNU\/Linux/Lumix OS/g' "$f" 2>/dev/null || true
-                sudo sed -i 's/Debian/Lumix OS/g' "$f" 2>/dev/null || true
+              sudo find "$dir" -maxdepth 4 -type f \( -name "*.conf" -o -name "*.desktop" -o -name "*.ui" -o -name "*.py" \) 2>/dev/null | while read -r f; do
+                sudo sed -i 's/Install Zorin OS/Install Lumix OS/g' "$f" 2>/dev/null || true
+                sudo sed -i 's/Try Zorin OS/Try Lumix OS/g' "$f" 2>/dev/null || true
+                sudo sed -i 's/Zorin OS/Lumix OS/g' "$f" 2>/dev/null || true
               done
             fi
           done
 
-          # تغيير اسم وأيقونة موجه الأوامر (Terminal) إلى Lumix Terminal بشعار الهرم
+          # 5. تغيير اسم موجه الأوامر (Terminal) وأيقونته إلى Lumix Terminal بشعار الهرم
           for term_f in "$ROOTFS/usr/share/applications/"*terminal*.desktop; do
             if [ -f "$term_f" ]; then
               sudo sed -i 's/^Name=.*/Name=Lumix Terminal/' "$term_f"
@@ -247,9 +305,16 @@ jobs:
             fi
           done
 
-          # إنشاء نافذة البحث المتطور وعرض جميع التطبيقات عند الضغط على الأيقونة
-          sudo mkdir -p "$ROOTFS/usr/local/bin" "$ROOTFS/etc/skel/Desktop" "$ROOTFS/usr/share/applications"
-          sudo rm -rf "$ROOTFS/etc/skel/Desktop/"* 2>/dev/null || true
+      # ========================================================================
+      # 06. إضافة مشغّل البحث المتطور وجميع التطبيقات + ضبط سطح المكتب والـ Dock بالوسط
+      # ========================================================================
+      - name: 06 - Configure Centered Pyramid Dock, Advanced Search & Extra Apps
+        run: |
+          set -e
+          echo "=== [06] Setting up All-Apps Search Launcher, centered dock & extra apps ==="
+          ROOTFS=~/lumix-zorin-work/squashfs_root
+
+          sudo mkdir -p "$ROOTFS/usr/local/bin" "$ROOTFS/etc/skel/Desktop" "$ROOTFS/usr/share/applications" "$ROOTFS/etc/dconf/db/local.d"
 
           cat <<'EOF' | sudo tee "$ROOTFS/usr/local/bin/lumix-all-apps" >/dev/null
           #!/usr/bin/env python3
@@ -352,18 +417,34 @@ jobs:
           Categories=System;
           EOF
 
+          sudo rm -rf "$ROOTFS/etc/skel/Desktop/"* 2>/dev/null || true
           sudo cp "$ROOTFS/usr/share/applications/lumix-all-apps.desktop" "$ROOTFS/etc/skel/Desktop/All-Applications.desktop"
           sudo chmod +x "$ROOTFS/etc/skel/Desktop/All-Applications.desktop"
 
-      # ========================================================================
-      # 06. تثبيت 45+ تطبيقاً وتفعيل شريط المهام في الوسط بشعار الهرم وبحث متطور
-      # ========================================================================
-      - name: 06 - Install 45+ Apps and Configure Centered Dock with Pyramid & Search
-        run: |
-          set -e
-          echo "=== [06] Installing 45+ applications and setting centered dark panel ==="
-          ROOTFS=~/lumix-workspace/squashfs_root
+          # ضبط خلفية الهرم والوضع الداكن وشريط المهام في الوسط عبر dconf
+          cat <<'EOF' | sudo tee "$ROOTFS/etc/dconf/db/local.d/01-lumix-os" >/dev/null
+          [org/gnome/desktop/background]
+          picture-uri='file:///usr/share/backgrounds/lumix/lumix-wallpaper.png'
+          picture-uri-dark='file:///usr/share/backgrounds/lumix/lumix-wallpaper.png'
+          picture-options='zoom'
 
+          [org/gnome/desktop/screensaver]
+          picture-uri='file:///usr/share/backgrounds/lumix/lumix-wallpaper.png'
+
+          [org/gnome/desktop/interface]
+          color-scheme='prefer-dark'
+          gtk-theme='ZorinPurple-Dark'
+
+          [org/gnome/shell]
+          favorite-apps=['lumix-all-apps.desktop', 'firefox.desktop', 'org.gnome.Nautilus.desktop', 'org.gnome.Terminal.desktop']
+
+          [org/gnome/shell/extensions/zorin-taskbar]
+          panel-position='BOTTOM'
+          panel-alignment='CENTER'
+          isolate-workspaces=true
+          EOF
+
+          # تثبيت حزم إضافية داخل chroot وتحديث Plymouth و dconf
           sudo mount --bind /dev "$ROOTFS/dev"
           sudo mount --bind /proc "$ROOTFS/proc"
           sudo mount --bind /sys "$ROOTFS/sys"
@@ -371,172 +452,59 @@ jobs:
           cat <<'CHROOT_EOF' | sudo chroot "$ROOTFS" /bin/bash
           set -e
           export DEBIAN_FRONTEND=noninteractive
-          apt-get update -y
-
+          apt-get update -y || true
           apt-get install -y --no-install-recommends \
-            xfce4-whiskermenu-plugin \
-            firefox-esr \
             vlc \
-            audacious \
             gimp \
             inkscape \
-            libreoffice-writer \
-            libreoffice-calc \
-            libreoffice-impress \
-            evince \
-            file-roller \
-            galculator \
+            audacious \
             gparted \
             htop \
             neofetch \
             curl \
             wget \
             git \
-            python3 \
             python3-tk \
             python3-pil \
-            nodejs \
-            npm \
-            default-jre \
             p7zip-full \
             unzip \
             zip \
-            transmission-gtk \
-            remmina \
             synaptic \
-            gnome-system-monitor \
             baobab \
             zenity \
-            yad \
             jq \
             tree \
-            nano \
-            vim \
-            tmux \
-            xfce4-screenshooter \
-            xfce4-taskmanager \
-            xfce4-power-manager \
-            xfce4-pulseaudio-plugin \
-            ristretto \
-            mousepad \
-            arc-theme \
-            papirus-icon-theme \
-            plymouth \
-            plymouth-themes
+            tmux || true
 
+          dconf update || true
           plymouth-set-default-theme -R lumix || true
           update-initramfs -u || true
-
-          mkdir -p /etc/skel/.config/xfce4/xfconf/xfce-perchannel-xml
-          mkdir -p /etc/skel/.config/xfce4/panel
-
-          cat <<'XML' > /etc/skel/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml
-          <?xml version="1.0" encoding="UTF-8"?>
-          <channel name="xfce4-desktop" version="1.0">
-            <property name="backdrop" type="empty">
-              <property name="screen0" type="empty">
-                <property name="monitor0" type="empty">
-                  <property name="workspace0" type="empty">
-                    <property name="last-image" type="string" value="/usr/share/backgrounds/lumix/lumix-wallpaper.png"/>
-                    <property name="color-style" type="int" value="0"/>
-                    <property name="image-style" type="int" value="5"/>
-                  </property>
-                </property>
-              </property>
-            </property>
-          </channel>
-          XML
-
-          cat <<'XML' > /etc/skel/.config/xfce4/xfconf/xfce-perchannel-xml/xsettings.xml
-          <?xml version="1.0" encoding="UTF-8"?>
-          <channel name="xsettings" version="1.0">
-            <property name="Net" type="empty">
-              <property name="ThemeName" type="string" value="Arc-Dark"/>
-              <property name="IconThemeName" type="string" value="Papirus-Dark"/>
-            </property>
-          </channel>
-          XML
-
-          cat <<'XML' > /etc/skel/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml
-          <?xml version="1.0" encoding="UTF-8"?>
-          <channel name="xfce4-panel" version="1.0">
-            <property name="configver" type="int" value="2"/>
-            <property name="panels" type="array">
-              <value type="int" value="1"/>
-              <property name="panel-1" type="empty">
-                <property name="position" type="string" value="p=8;x=500;y=0"/>
-                <property name="position-locked" type="bool" value="true"/>
-                <property name="length" type="uint" value="55"/>
-                <property name="length-adjust" type="bool" value="true"/>
-                <property name="size" type="uint" value="46"/>
-                <property name="background-style" type="uint" value="1"/>
-                <property name="background-rgba" type="array">
-                  <value type="double" value="0.05"/>
-                  <value type="double" value="0.04"/>
-                  <value type="double" value="0.11"/>
-                  <value type="double" value="0.90"/>
-                </property>
-                <property name="plugin-ids" type="array">
-                  <value type="int" value="1"/>
-                  <value type="int" value="2"/>
-                  <value type="int" value="3"/>
-                  <value type="int" value="4"/>
-                  <value type="int" value="5"/>
-                </property>
-              </property>
-            </property>
-            <property name="plugins" type="empty">
-              <property name="plugin-1" type="string" value="whiskermenu"/>
-              <property name="plugin-2" type="string" value="launcher">
-                <property name="items" type="array">
-                  <value type="string" value="lumix-all-apps.desktop"/>
-                </property>
-              </property>
-              <property name="plugin-3" type="string" value="tasklist"/>
-              <property name="plugin-4" type="string" value="systray"/>
-              <property name="plugin-5" type="string" value="clock"/>
-            </property>
-          </channel>
-          XML
-
-          cat <<'RC' > /etc/skel/.config/xfce4/panel/whiskermenu-1.rc
-          button-title=Lumix OS
-          button-icon=/usr/share/pixmaps/lumix/lumix-pyramid.png
-          show-button-title=false
-          show-button-icon=true
-          show-command-search=true
-          search-actions=5
-          launcher-show-name=true
-          launcher-show-description=true
-          item-icon-size=2
-          category-icon-size=1
-          RC
-
           apt-get clean
           CHROOT_EOF
 
           sudo umount -lf "$ROOTFS/dev" "$ROOTFS/proc" "$ROOTFS/sys" 2>/dev/null || true
 
       # ========================================================================
-      # 07. تحديث ملف initrd وقوائم الإقلاع وإعادة ضغط SquashFS وحزم ISO النهائي
+      # 07. تحديث initrd وقوائم إقلاع الأيزو وإعادة ضغط SquashFS وحزم ISO النهائي
       # ========================================================================
       - name: 07 - Update Initrd & Boot Menus, Repack SquashFS and Build ISO
         run: |
           set -e
-          echo "=== [07] Updating boot assets, repacking SquashFS, and building ISO ==="
-          ISO_DIR=~/lumix-workspace/iso_edit
-          ROOTFS=~/lumix-workspace/squashfs_root
+          echo "=== [07] Updating boot menus, repacking SquashFS, and building Lumix OS ISO ==="
+          ISO_DIR=~/lumix-zorin-work/iso_edit
+          ROOTFS=~/lumix-zorin-work/squashfs_root
 
           NEW_INITRD=$(ls "$ROOTFS/boot/initrd.img-"* 2>/dev/null | head -n 1)
-          OLD_INITRD=$(find "$ISO_DIR/live" -name "initrd*" 2>/dev/null | head -n 1)
+          OLD_INITRD=$(find "$ISO_DIR/casper" -name "initrd*" 2>/dev/null | head -n 1)
           if [ -n "$NEW_INITRD" ] && [ -n "$OLD_INITRD" ]; then
             sudo cp "$NEW_INITRD" "$OLD_INITRD"
           fi
 
+          # تغيير اسم Zorin OS في قوائم الإقلاع (GRUB & ISOLINUX) إلى Lumix OS
           find "$ISO_DIR" -maxdepth 4 -type f \( -name "*.cfg" -o -name "*.txt" \) 2>/dev/null | while read -r cfg; do
-            sudo sed -i 's/Debian GNU\/Linux/Lumix OS/g' "$cfg" || true
-            sudo sed -i 's/Debian Live/Lumix OS/g' "$cfg" || true
-            sudo sed -i 's/Debian/Lumix OS/g' "$cfg" || true
+            sudo sed -i 's/Try or Install Zorin OS/Try or Install Lumix OS/g' "$cfg" || true
+            sudo sed -i 's/Zorin OS/Lumix OS/g' "$cfg" || true
+            sudo sed -i 's/Zorin/Lumix OS/g' "$cfg" || true
           done
 
           OLD_SQUASH=$(find "$ISO_DIR" -name "*.squashfs" | head -n 1)
@@ -560,24 +528,24 @@ jobs:
               -e boot/grub/efi.img \
               -no-emul-boot \
               -isohybrid-gpt-basdat \
-              -o ~/lumix-workspace/Lumix-OS-1.0-Complete.iso \
+              -o ~/lumix-zorin-work/Lumix-OS-1.0-ZorinBase.iso \
               .
           else
             sudo xorriso -as mkisofs \
               -r -J -joliet-long -l \
               -V "LUMIX_OS_1_0" \
-              -o ~/lumix-workspace/Lumix-OS-1.0-Complete.iso \
+              -o ~/lumix-zorin-work/Lumix-OS-1.0-ZorinBase.iso \
               .
           fi
 
-          ls -lh ~/lumix-workspace/Lumix-OS-1.0-Complete.iso
+          ls -lh ~/lumix-zorin-work/Lumix-OS-1.0-ZorinBase.iso
 
       # ========================================================================
       # 08. رفع ملف الأيزو النهائي للتحميل من GitHub Actions
       # ========================================================================
-      - name: 08 - Upload Lumix-OS-1.0-Complete.iso Artifact
+      - name: 08 - Upload Lumix-OS-1.0-ZorinBase.iso Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Lumix-OS-1.0-Complete.iso
-          path: ~/lumix-workspace/Lumix-OS-1.0-Complete.iso
+          name: Lumix-OS-1.0-ZorinBase.iso
+          path: ~/lumix-zorin-work/Lumix-OS-1.0-ZorinBase.iso
           retention-days: 7
