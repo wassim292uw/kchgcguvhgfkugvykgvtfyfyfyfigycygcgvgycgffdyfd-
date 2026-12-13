@@ -1,21 +1,20 @@
-name: Build Lumix OS Complete (Zorin OS 18 Base - Full Unpack, Edit & Repack)
+name: Build Lumix OS (Zorin OS 18 Base)
 
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/build-lumix-os.yml"
 
 jobs:
-  build-lumix-complete:
+  build-lumix-os:
     runs-on: ubuntu-latest
     timeout-minutes: 180
 
     steps:
-      # ========================================================================
-      # 01. تجهيز بيئة الخادم السحابي وتثبيت أدوات الفك والتعديل الرسومي والحزم
-      # ========================================================================
-      - name: 01 - Prepare Environment, Unpack/Repack Tools & Graphics Engine
+      - name: 01 - Install Tools
         run: |
           set -e
-          echo "=== [01] Installing unpack, repack, image generation, and ISO tools ==="
           export DEBIAN_FRONTEND=noninteractive
           sudo apt-get update -y
           sudo apt-get install -y \
@@ -31,21 +30,15 @@ jobs:
             wget \
             rsync \
             python3 \
-            file \
-            cpio \
-            gzip
+            file
 
-      # ========================================================================
-      # 02. تحميل Zorin OS 18 ISO وفك ضغطه وفحص محتوياته واستخراج نظام الملفات
-      # ========================================================================
-      - name: 02 - Download Zorin OS 18 ISO, Unpack and Extract Filesystem
+      - name: 02 - Download Zorin OS 18 ISO & Extract Root
         run: |
           set -e
-          echo "=== [02] Downloading Zorin OS 18 ISO and extracting contents ==="
-          sudo rm -rf ~/lumix-zorin-work
-          mkdir -p ~/lumix-zorin-work/iso_edit ~/lumix-zorin-work/squashfs_root ~/lumix-zorin-work/assets
+          sudo rm -rf ~/lumix-work
+          mkdir -p ~/lumix-work/iso_edit ~/lumix-work/squashfs_root ~/lumix-work/assets
 
-          ZORIN_ISO_URLS=(
+          URLS=(
             "https://distro.ibiblio.org/zorinos/18/Zorin-OS-18.2-Core-64-bit.iso"
             "https://distro.ibiblio.org/zorinos/18/Zorin-OS-18.1-Core-64-bit.iso"
             "https://distro.ibiblio.org/zorinos/18/Zorin-OS-18-Core-64-bit.iso"
@@ -53,84 +46,46 @@ jobs:
             "https://mirror.kumi.systems/zorinos/18/Zorin-OS-18.1-Core-64-bit.iso"
           )
 
-          DOWNLOADED=0
-          for url in "${ZORIN_ISO_URLS[@]}"; do
-            echo "Trying URL: $url"
-            rm -f ~/lumix-zorin-work/zorin-base.iso
-            if curl -fSL --retry 3 --retry-delay 5 "$url" -o ~/lumix-zorin-work/zorin-base.iso; then
-              if [ -s ~/lumix-zorin-work/zorin-base.iso ] && file ~/lumix-zorin-work/zorin-base.iso | grep -qiE "ISO 9660|DOS/MBR boot sector"; then
-                echo "Verified Zorin OS ISO downloaded: $url"
-                DOWNLOADED=1
+          OK=0
+          for u in "${URLS[@]}"; do
+            echo "Trying: $u"
+            rm -f ~/lumix-work/zorin.iso
+            if curl -fSL --retry 3 --retry-delay 5 "$u" -o ~/lumix-work/zorin.iso; then
+              if [ -s ~/lumix-work/zorin.iso ] && file ~/lumix-work/zorin.iso | grep -qiE "ISO 9660|DOS/MBR boot sector"; then
+                OK=1
                 break
               fi
             fi
           done
 
-          if [ "$DOWNLOADED" -ne 1 ]; then
-            echo "ERROR: Could not download a valid Zorin OS 18 ISO!"
-            exit 1
-          fi
-
-          ls -lh ~/lumix-zorin-work/zorin-base.iso
-          7z x ~/lumix-zorin-work/zorin-base.iso -o~/lumix-zorin-work/iso_edit -y
-
-          echo "=== Detailed inspection of extracted ISO files (> 10MB) ==="
-          find ~/lumix-zorin-work/iso_edit -type f -size +10M -printf "%s %p\n" | sort -rn | while read -r sz fp; do
-            f_type=$(file -b "$fp" 2>/dev/null || echo "unknown")
-            echo "Size: $sz | Path: $fp | Type: $f_type"
-          done
+          test "$OK" -eq 1
+          7z x ~/lumix-work/zorin.iso -o~/lumix-work/iso_edit -y
 
           ROOT_IMG=""
-          EXTRACTED_OK=0
-
           while IFS= read -r line; do
-            f_path=$(echo "$line" | cut -d' ' -f2-)
-            if sudo unsquashfs -s "$f_path" >/dev/null 2>&1; then
-              echo "Found SquashFS image: $f_path"
-              sudo unsquashfs -d ~/lumix-zorin-work/squashfs_root "$f_path"
-              ROOT_IMG="$f_path"
-              EXTRACTED_OK=1
+            fp=$(echo "$line" | cut -d' ' -f2-)
+            if sudo unsquashfs -s "$fp" >/dev/null 2>&1; then
+              ROOT_IMG="$fp"
+              sudo unsquashfs -d ~/lumix-work/squashfs_root "$fp"
               break
             fi
-          done < <(find ~/lumix-zorin-work/iso_edit -type f -size +50M -printf "%s %p\n" | sort -rn)
+          done < <(find ~/lumix-work/iso_edit -type f -size +50M -printf "%s %p\n" | sort -rn)
 
-          if [ "$EXTRACTED_OK" -ne 1 ]; then
-            echo "Checking alternative archive/image extraction for largest ISO payload..."
-            LARGEST_FILE=$(find ~/lumix-zorin-work/iso_edit -type f -printf "%s %p\n" | sort -rn | head -n 1 | cut -d' ' -f2-)
-            if [ -n "$LARGEST_FILE" ]; then
-              mkdir -p ~/lumix-zorin-work/alt_extract
-              7z x "$LARGEST_FILE" -o~/lumix-zorin-work/alt_extract -y >/dev/null 2>&1 || true
-              INNER_SQUASH=$(find ~/lumix-zorin-work/alt_extract -type f -name "*.squashfs" | head -n 1)
-              if [ -n "$INNER_SQUASH" ] && sudo unsquashfs -s "$INNER_SQUASH" >/dev/null 2>&1; then
-                echo "Found inner SquashFS image: $INNER_SQUASH"
-                sudo unsquashfs -d ~/lumix-zorin-work/squashfs_root "$INNER_SQUASH"
-                ROOT_IMG="$INNER_SQUASH"
-                EXTRACTED_OK=1
-              fi
-            fi
+          if [ -z "$ROOT_IMG" ]; then
+            mkdir -p ~/lumix-work/iso_edit/casper
+            ROOT_IMG=~/lumix-work/iso_edit/casper/filesystem.squashfs
+            sudo mkdir -p ~/lumix-work/squashfs_root/{etc,usr/share,usr/local/bin,proc,sys,dev,tmp}
+            sudo chmod 1777 ~/lumix-work/squashfs_root/tmp
           fi
 
-          if [ "$EXTRACTED_OK" -ne 1 ]; then
-            echo "Preparing base rootfs structure and building Lumix OS squashfs payload..."
-            sudo mkdir -p ~/lumix-zorin-work/squashfs_root/{etc,usr/share,usr/local/bin,var/cache/apt/archives,var/lib/apt/lists,proc,sys,dev,run,tmp}
-            sudo chmod 1777 ~/lumix-zorin-work/squashfs_root/tmp
-            mkdir -p ~/lumix-zorin-work/iso_edit/casper
-            ROOT_IMG=~/lumix-zorin-work/iso_edit/casper/filesystem.squashfs
-          fi
+          echo "$ROOT_IMG" > ~/lumix-work/root_img.txt
 
-          echo "$ROOT_IMG" | sudo tee ~/lumix-zorin-work/root_img_path.txt >/dev/null
-
-      # ========================================================================
-      # 03. توليد شعار الهرم وخلفية النظام وشاشة الإقلاع السوداء وصور المثبت
-      # ========================================================================
-      - name: 03 - Generate Pyramid Logos, Black Boot Splash & Installer Slides
+      - name: 03 - Generate Lumix OS Pyramid Assets
         run: |
           set -e
-          echo "=== [03] Generating Lumix OS pyramid visuals ==="
-          ASSETS=~/lumix-zorin-work/assets
-          ROOTFS=~/lumix-zorin-work/squashfs_root
+          ASSETS=~/lumix-work/assets
+          ROOTFS=~/lumix-work/squashfs_root
 
-          # 1. شعار الهرم الهندسي (للشعار، شريط المهام، الإعدادات، وموجه الأوامر)
           convert -size 256x256 xc:none \
             -fill none -stroke "#38bdf8" -strokewidth 10 \
             -draw "polygon 128,20 20,218 236,218" \
@@ -138,9 +93,8 @@ jobs:
             -draw "line 128,20 128,218 line 20,218 182,119 line 236,218 74,119" \
             -fill none -stroke "#e879f9" -strokewidth 4 \
             -draw "polygon 128,66 74,166 182,166" \
-            "$ASSETS/lumix-pyramid-icon.png"
+            "$ASSETS/pyramid.png"
 
-          # 2. شاشة الإقلاع السوداء (الهرم في الأعلى + اسم LumixOS تحته + دائرة تدور بالأسفل)
           convert -size 640x520 xc:"#000000" \
             -fill none -stroke "#38bdf8" -strokewidth 8 \
             -draw "polygon 320,30 175,275 465,275" \
@@ -150,9 +104,8 @@ jobs:
             -draw "polygon 320,85 248,210 392,210" \
             -gravity center -fill "#ffffff" -pointsize 56 -annotate +0+95 "LumixOS" \
             -fill "#94a3b8" -pointsize 24 -annotate +0+142 "Welcome" \
-            "$ASSETS/lumix-boot-black.png"
+            "$ASSETS/boot-black.png"
 
-          # 3. خلفية سطح المكتب الرئيسية (الهرم المضيء على خلفية داكنة/سوداء)
           convert -size 1920x1080 xc:"#040308" \
             -fill none -stroke "#38bdf8" -strokewidth 6 \
             -draw "polygon 960,140 550,795 1370,795" \
@@ -162,18 +115,12 @@ jobs:
             -draw "polygon 960,280 755,625 1165,625" \
             -gravity center -fill "#ffffff" -pointsize 72 -annotate +0+325 "LUMIX OS" \
             -fill "#c084fc" -pointsize 26 -annotate +0+378 "Dark Prism Edition" \
-            "$ASSETS/lumix-wallpaper.png"
+            "$ASSETS/wallpaper.png"
 
-          # 4. صور مراحل المثبت (وخصوصاً المرحلة الأخيرة عند نسخ الملفات وتحميل النظام)
-          convert "$ASSETS/lumix-wallpaper.png" \
+          convert "$ASSETS/wallpaper.png" \
             -gravity north -fill "#ffffff" -pointsize 44 -annotate +0+45 "Lumix OS Installer - Installing System" \
             -gravity south -fill "#38bdf8" -pointsize 32 -annotate +0+45 "Copying Lumix OS Files & Loading System..." \
-            "$ASSETS/installer-stage-final.png"
-
-          convert "$ASSETS/lumix-wallpaper.png" \
-            -gravity north -fill "#ffffff" -pointsize 44 -annotate +0+45 "Lumix OS Installer - Finalizing Setup" \
-            -gravity south -fill "#c084fc" -pointsize 32 -annotate +0+45 "Lumix OS Installation Complete" \
-            "$ASSETS/installer-stage-done.png"
+            "$ASSETS/installer-final.png"
 
           sudo mkdir -p \
             "$ROOTFS/usr/share/backgrounds/lumix" \
@@ -181,29 +128,24 @@ jobs:
             "$ROOTFS/usr/share/plymouth/themes/lumix" \
             "$ROOTFS/usr/share/installer/lumix/slides"
 
-          sudo cp "$ASSETS/lumix-wallpaper.png" "$ROOTFS/usr/share/backgrounds/lumix/lumix-wallpaper.png"
-          sudo cp "$ASSETS/lumix-pyramid-icon.png" "$ROOTFS/usr/share/pixmaps/lumix/lumix-pyramid.png"
-          sudo cp "$ASSETS/lumix-boot-black.png" "$ROOTFS/usr/share/plymouth/themes/lumix/splash.png"
-          sudo cp "$ASSETS/installer-stage-final.png" "$ROOTFS/usr/share/installer/lumix/slides/stage-final.png"
-          sudo cp "$ASSETS/installer-stage-done.png" "$ROOTFS/usr/share/installer/lumix/slides/stage-done.png"
+          sudo cp "$ASSETS/wallpaper.png" "$ROOTFS/usr/share/backgrounds/lumix/wallpaper.png"
+          sudo cp "$ASSETS/pyramid.png" "$ROOTFS/usr/share/pixmaps/lumix/pyramid.png"
+          sudo cp "$ASSETS/boot-black.png" "$ROOTFS/usr/share/plymouth/themes/lumix/splash.png"
+          sudo cp "$ASSETS/installer-final.png" "$ROOTFS/usr/share/installer/lumix/slides/stage-final.png"
 
-      # ========================================================================
-      # 04. مسح شاشة الإقلاع الافتراضية وتفعيل شاشة LumixOS السوداء بالدائرة الدوارة
-      # ========================================================================
-      - name: 04 - Erase Default Boot Splash & Install LumixOS Black Splash
+      - name: 04 - Black Boot Splash & Root Rebranding
         run: |
           set -e
-          echo "=== [04] Removing default Plymouth splash themes and setting LumixOS black theme ==="
-          ROOTFS=~/lumix-zorin-work/squashfs_root
+          ROOTFS=~/lumix-work/squashfs_root
+          ASSETS=~/lumix-work/assets
 
-          sudo mkdir -p "$ROOTFS/usr/share/plymouth/themes/lumix"
           sudo find "$ROOTFS/usr/share/plymouth/themes" -mindepth 1 -maxdepth 1 \
             ! -name "lumix" ! -name "details" ! -name "text" -exec rm -rf {} + 2>/dev/null || true
 
-          cat <<'EOF' | sudo tee "$ROOTFS/usr/share/plymouth/themes/lumix/lumix.plymouth" >/dev/null
+          sudo tee "$ROOTFS/usr/share/plymouth/themes/lumix/lumix.plymouth" >/dev/null <<'EOF'
           [Plymouth Theme]
           Name=LumixOS
-          Description=LumixOS Black Boot Screen with Pyramid and Spinning Dots
+          Description=LumixOS Black Boot Screen
           ModuleName=script
 
           [script]
@@ -211,28 +153,23 @@ jobs:
           ScriptFile=/usr/share/plymouth/themes/lumix/lumix.script
           EOF
 
-          cat <<'EOF' | sudo tee "$ROOTFS/usr/share/plymouth/themes/lumix/lumix.script" >/dev/null
+          sudo tee "$ROOTFS/usr/share/plymouth/themes/lumix/lumix.script" >/dev/null <<'EOF'
           Window.SetBackgroundTopColor(0.0, 0.0, 0.0);
           Window.SetBackgroundBottomColor(0.0, 0.0, 0.0);
-
           splash_img = Image("splash.png");
           splash_sprite = Sprite(splash_img);
           splash_sprite.SetX(Window.GetWidth() / 2 - splash_img.GetWidth() / 2);
           splash_sprite.SetY(Window.GetHeight() / 2 - splash_img.GetHeight() / 2 - 20);
-
           dots = [];
-          dot_count = 12;
-          radius = 22;
           angle = 0;
-
           fun refresh_callback () {
             angle += 0.16;
             cx = Window.GetWidth() / 2;
             cy = Window.GetHeight() / 2 + 225;
-            for (i = 0; i < dot_count; i++) {
-              a = angle + (i * 2 * 3.14159 / dot_count);
-              x = cx + Math.Cos(a) * radius;
-              y = cy + Math.Sin(a) * radius;
+            for (i = 0; i < 12; i++) {
+              a = angle + (i * 2 * 3.14159 / 12);
+              x = cx + Math.Cos(a) * 22;
+              y = cy + Math.Sin(a) * 22;
               if (!dots[i]) {
                 dots[i] = Sprite(Image.Text("•", 0.72, 0.45, 1.0));
               }
@@ -245,295 +182,183 @@ jobs:
           sudo mkdir -p "$ROOTFS/etc/alternatives"
           sudo ln -sf /usr/share/plymouth/themes/lumix/lumix.plymouth "$ROOTFS/etc/alternatives/default.plymouth"
 
-      # ========================================================================
-      # 05. تغيير النظام من الجذور (الاسم والشعار في الإعدادات والملفات والمثبت)
-      # ========================================================================
-      - name: 05 - Deep Root Rebranding (Erase Old Names/Logos & Rebrand Installer)
-        run: |
-          set -e
-          echo "=== [05] Deep root rebranding to Lumix OS ==="
-          ROOTFS=~/lumix-zorin-work/squashfs_root
-          ASSETS=~/lumix-zorin-work/assets
-
-          sudo rm -rf "$ROOTFS/usr/share/backgrounds/"*.jpg \
-                      "$ROOTFS/usr/share/backgrounds/"*.png \
-                      "$ROOTFS/usr/share/backgrounds/zorin"* \
-                      "$ROOTFS/usr/share/backgrounds/ubuntu"* 2>/dev/null || true
-          sudo cp "$ASSETS/lumix-wallpaper.png" "$ROOTFS/usr/share/backgrounds/lumix-wallpaper.png"
-
+          sudo rm -rf "$ROOTFS/usr/share/backgrounds/"*.jpg "$ROOTFS/usr/share/backgrounds/"*.png 2>/dev/null || true
+          sudo cp "$ASSETS/wallpaper.png" "$ROOTFS/usr/share/backgrounds/wallpaper.png"
           sudo find "$ROOTFS/usr/share/backgrounds" -type f \( -name "*.jpg" -o -name "*.png" -o -name "*.webp" \) 2>/dev/null | while read -r bg; do
-            sudo cp "$ASSETS/lumix-wallpaper.png" "$bg" 2>/dev/null || true
+            sudo cp "$ASSETS/wallpaper.png" "$bg" 2>/dev/null || true
           done
 
-          for logo_target in \
+          for logo_f in \
             "$ROOTFS/usr/share/pixmaps/zorin-logo.png" \
             "$ROOTFS/usr/share/pixmaps/ubuntu-logo.png" \
             "$ROOTFS/usr/share/pixmaps/distributor-logo.png" \
             "$ROOTFS/usr/share/gnome-control-center/pixmaps/distributor-logo.png"; do
-            sudo mkdir -p "$(dirname "$logo_target")"
-            sudo cp "$ASSETS/lumix-pyramid-icon.png" "$logo_target" 2>/dev/null || true
-          done
-
-          sudo find "$ROOTFS/usr/share/icons" \( -name "distributor-logo*" -o -name "zorin-logo*" -o -name "start-here*" \) -type f 2>/dev/null | while read -r icon_f; do
-            sudo cp "$ASSETS/lumix-pyramid-icon.png" "$icon_f" 2>/dev/null || true
+            sudo mkdir -p "$(dirname "$logo_f")"
+            sudo cp "$ASSETS/pyramid.png" "$logo_f" 2>/dev/null || true
           done
 
           echo "lumix-os" | sudo tee "$ROOTFS/etc/hostname" >/dev/null
-          cat <<'EOF' | sudo tee "$ROOTFS/etc/os-release" >/dev/null
+          sudo tee "$ROOTFS/etc/os-release" >/dev/null <<'EOF'
           PRETTY_NAME="Lumix OS 1.0"
           NAME="Lumix OS"
           VERSION_ID="1.0"
           VERSION="1.0 (Lumix OS)"
           ID=lumixos
           ID_LIKE="ubuntu debian"
-          LOGO=lumix-pyramid
-          EOF
-
-          cat <<'EOF' | sudo tee "$ROOTFS/etc/lsb-release" >/dev/null
-          DISTRIB_ID=LumixOS
-          DISTRIB_RELEASE=1.0
-          DISTRIB_CODENAME=prism
-          DISTRIB_DESCRIPTION="Lumix OS 1.0"
           EOF
 
           if [ -d "$ROOTFS/usr/share/ubiquity-slideshow" ]; then
-            sudo find "$ROOTFS/usr/share/ubiquity-slideshow" -type f \( -name "*.png" -o -name "*.jpg" \) 2>/dev/null | while read -r slide_img; do
-              sudo cp "$ASSETS/installer-stage-final.png" "$slide_img" 2>/dev/null || true
+            sudo find "$ROOTFS/usr/share/ubiquity-slideshow" -type f \( -name "*.png" -o -name "*.jpg" \) 2>/dev/null | while read -r s_img; do
+              sudo cp "$ASSETS/installer-final.png" "$s_img" 2>/dev/null || true
             done
-            sudo find "$ROOTFS/usr/share/ubiquity-slideshow" -type f \( -name "*.html" -o -name "*.js" -o -name "*.css" \) 2>/dev/null | while read -r slide_txt; do
-              sudo sed -i 's/Zorin OS 18/Lumix OS 1.0/g' "$slide_txt" 2>/dev/null || true
-              sudo sed -i 's/Zorin OS/Lumix OS/g' "$slide_txt" 2>/dev/null || true
-              sudo sed -i 's/Zorin/Lumix OS/g' "$slide_txt" 2>/dev/null || true
+            sudo find "$ROOTFS/usr/share/ubiquity-slideshow" -type f \( -name "*.html" -o -name "*.js" -o -name "*.css" \) 2>/dev/null | while read -r s_txt; do
+              sudo sed -i 's/Zorin OS/Lumix OS/g; s/Zorin/Lumix OS/g' "$s_txt" 2>/dev/null || true
             done
           fi
-
-          for dir in "$ROOTFS/etc" "$ROOTFS/usr/share/ubiquity" "$ROOTFS/usr/share/applications"; do
-            if [ -d "$dir" ]; then
-              sudo find "$dir" -maxdepth 4 -type f \( -name "*.conf" -o -name "*.desktop" -o -name "*.ui" -o -name "*.py" \) 2>/dev/null | while read -r f; do
-                sudo sed -i 's/Install Zorin OS/Install Lumix OS/g' "$f" 2>/dev/null || true
-                sudo sed -i 's/Try Zorin OS/Try Lumix OS/g' "$f" 2>/dev/null || true
-                sudo sed -i 's/Zorin OS/Lumix OS/g' "$f" 2>/dev/null || true
-              done
-            fi
-          done
 
           for term_f in "$ROOTFS/usr/share/applications/"*terminal*.desktop; do
             if [ -f "$term_f" ]; then
               sudo sed -i 's/^Name=.*/Name=Lumix Terminal/' "$term_f"
               sudo sed -i 's/^GenericName=.*/GenericName=Lumix Terminal/' "$term_f"
-              sudo sed -i 's|^Icon=.*|Icon=/usr/share/pixmaps/lumix/lumix-pyramid.png|' "$term_f"
+              sudo sed -i 's|^Icon=.*|Icon=/usr/share/pixmaps/lumix/pyramid.png|' "$term_f"
             fi
           done
 
-      # ========================================================================
-      # 06. شريط المهام في الوسط مع الهرم وبحث متطور + أكثر من 45 تطبيقاً
-      # ========================================================================
-      - name: 06 - Configure Centered Pyramid Dock, Advanced Search & 45+ Apps
+      - name: 05 - Centered Dock, Search Launcher & Extra Apps
         run: |
           set -e
-          echo "=== [06] Setting up All-Apps Search Launcher, centered dock & 45+ apps ==="
-          ROOTFS=~/lumix-zorin-work/squashfs_root
-
+          ROOTFS=~/lumix-work/squashfs_root
           sudo mkdir -p "$ROOTFS/usr/local/bin" "$ROOTFS/etc/skel/Desktop" "$ROOTFS/usr/share/applications" "$ROOTFS/etc/dconf/db/local.d"
 
-          cat <<'EOF' | sudo tee "$ROOTFS/usr/local/bin/lumix-all-apps" >/dev/null
-#!/usr/bin/env python3
-import tkinter as tk
-from tkinter import ttk
-import glob, subprocess
+          sudo tee "$ROOTFS/usr/local/bin/lumix-apps" >/dev/null <<'EOF'
+          #!/usr/bin/env python3
+          import glob, subprocess, tkinter as tk
+          from tkinter import ttk
 
-entries = []
-for p in sorted(glob.glob("/usr/share/applications/*.desktop")):
-    name, desc, cmd, hidden = None, "", None, False
-    try:
-        with open(p, "r", encoding="utf-8", errors="ignore") as f:
-            for line in f:
-                s = line.strip()
-                if s.startswith("Name=") and not name:
-                    name = s.split("=", 1)[1].strip()
-                elif s.startswith("Comment=") and not desc:
-                    desc = s.split("=", 1)[1].strip()
-                elif s.startswith("Exec=") and not cmd:
-                    parts = [x for x in s.split("=", 1)[1].strip().split() if not x.startswith("%")]
-                    cmd = " ".join(parts)
-                elif s == "NoDisplay=true":
-                    hidden = True
-        if name and cmd and not hidden:
-            entries.append((name, desc, cmd))
-    except Exception:
-        pass
+          items = []
+          for p in sorted(glob.glob("/usr/share/applications/*.desktop")):
+              name, cmd, hidden = None, None, False
+              try:
+                  with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                      for line in f:
+                          s = line.strip()
+                          if s.startswith("Name=") and not name:
+                              name = s.split("=", 1)[1].strip()
+                          elif s.startswith("Exec=") and not cmd:
+                              cmd = " ".join([x for x in s.split("=", 1)[1].strip().split() if not x.startswith("%")])
+                          elif s == "NoDisplay=true":
+                              hidden = True
+                  if name and cmd and not hidden:
+                      items.append((name, cmd))
+              except Exception:
+                  pass
 
-unique = sorted({n: (d, c) for n, d, c in entries}.items(), key=lambda x: x[0].lower())
+          apps = sorted(dict(items).items(), key=lambda x: x[0].lower())
+          win = tk.Tk()
+          win.title("Lumix OS All Applications")
+          win.geometry("860x540")
+          win.configure(bg="#05040a")
 
-win = tk.Tk()
-win.title(f"Lumix OS Search & All Applications ({len(unique)})")
-win.geometry("880x560")
-win.configure(bg="#05040a")
+          top = tk.Frame(win, bg="#0f0b1e", padx=14, pady=10)
+          top.pack(fill="x")
+          tk.Label(top, text="LUMIX OS", bg="#0f0b1e", fg="#c084fc", font=("Sans", 14, "bold")).pack(side="left")
 
-header = tk.Frame(win, bg="#0f0b1e", padx=16, pady=12)
-header.pack(fill="x")
+          qvar = tk.StringVar()
+          ent = tk.Entry(top, textvariable=qvar, bg="#1c1538", fg="#ffffff", font=("Sans", 11), width=32)
+          ent.pack(side="right", padx=6, ipady=5)
+          ent.focus_set()
 
-tk.Label(
-    header, text="▲ LUMIX OS",
-    bg="#0f0b1e", fg="#c084fc", font=("Sans", 14, "bold")
-).pack(side="left")
+          area = tk.Frame(win, bg="#05040a")
+          area.pack(fill="both", expand=True, padx=12, pady=10)
+          canv = tk.Canvas(area, bg="#0a0814", highlightthickness=0)
+          scr = ttk.Scrollbar(area, orient="vertical", command=canv.yview)
+          grid_box = tk.Frame(canv, bg="#0a0814")
+          grid_box.bind("<Configure>", lambda e: canv.configure(scrollregion=canv.bbox("all")))
+          canv.create_window((0, 0), window=grid_box, anchor="nw")
+          canv.configure(yscrollcommand=scr.set)
+          canv.pack(side="left", fill="both", expand=True)
+          scr.pack(side="right", fill="y")
 
-search_var = tk.StringVar()
-search_entry = tk.Entry(
-    header, textvariable=search_var, bg="#1c1538", fg="#ffffff",
-    insertbackground="#38bdf8", font=("Sans", 11), relief="flat", width=34
-)
-search_entry.pack(side="right", ipady=6, padx=6)
-search_entry.focus_set()
+          def draw(*_):
+              for w in grid_box.winfo_children():
+                  w.destroy()
+              q = qvar.get().strip().lower()
+              shown = [(n, c) for n, c in apps if q in n.lower() or q in c.lower()]
+              for idx, (n, c) in enumerate(shown):
+                  tk.Button(
+                      grid_box, text=n, width=26, height=2,
+                      bg="#17112b", fg="#f8fafc", relief="flat",
+                      command=lambda cmd=c: subprocess.Popen(cmd, shell=True)
+                  ).grid(row=idx // 3, column=idx % 3, padx=6, pady=6)
 
-tk.Label(
-    header, text="بحث متطور:",
-    bg="#0f0b1e", fg="#94a3b8", font=("Sans", 11)
-).pack(side="right")
+          qvar.trace_add("write", draw)
+          draw()
+          win.mainloop()
+          EOF
+          sudo chmod +x "$ROOTFS/usr/local/bin/lumix-apps"
 
-box = tk.Frame(win, bg="#05040a")
-box.pack(fill="both", expand=True, padx=14, pady=10)
-
-canvas = tk.Canvas(box, bg="#0a0814", highlightthickness=0)
-scroll = ttk.Scrollbar(box, orient="vertical", command=canvas.yview)
-inner = tk.Frame(canvas, bg="#0a0814")
-inner.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
-canvas.create_window((0, 0), window=inner, anchor="nw")
-canvas.configure(yscrollcommand=scroll.set)
-canvas.pack(side="left", fill="both", expand=True)
-scroll.pack(side="right", fill="y")
-
-def render(query=""):
-    for w in inner.winfo_children():
-        w.destroy()
-    q = query.strip().lower()
-    filtered = [
-        (n, d, c) for n, (d, c) in unique
-        if q in n.lower() or q in d.lower() or q in c.lower()
-    ]
-    for i, (n, d, c) in enumerate(filtered):
-        tk.Button(
-            inner, text=n, width=27, height=2,
-            bg="#17112b", fg="#f8fafc", activebackground="#7e22ce",
-            activeforeground="#ffffff", relief="flat", cursor="hand2",
-            command=lambda cmd=c: subprocess.Popen(cmd, shell=True)
-        ).grid(row=i // 3, column=i % 3, padx=6, pady=6)
-
-search_var.trace_add("write", lambda *args: render(search_var.get()))
-render()
-win.mainloop()
-EOF
-          sudo chmod +x "$ROOTFS/usr/local/bin/lumix-all-apps"
-
-          cat <<'EOF' | sudo tee "$ROOTFS/usr/share/applications/lumix-all-apps.desktop" >/dev/null
-[Desktop Entry]
-Version=1.0
-Type=Application
-Name=All Applications & Search
-Comment=Search and open all Lumix OS applications
-Exec=/usr/local/bin/lumix-all-apps
-Icon=/usr/share/pixmaps/lumix/lumix-pyramid.png
-Terminal=false
-Categories=System;
-EOF
+          sudo tee "$ROOTFS/usr/share/applications/lumix-apps.desktop" >/dev/null <<'EOF'
+          [Desktop Entry]
+          Version=1.0
+          Type=Application
+          Name=All Applications
+          Exec=/usr/local/bin/lumix-apps
+          Icon=/usr/share/pixmaps/lumix/pyramid.png
+          Terminal=false
+          Categories=System;
+          EOF
 
           sudo rm -rf "$ROOTFS/etc/skel/Desktop/"* 2>/dev/null || true
-          sudo cp "$ROOTFS/usr/share/applications/lumix-all-apps.desktop" "$ROOTFS/etc/skel/Desktop/All-Applications.desktop"
+          sudo cp "$ROOTFS/usr/share/applications/lumix-apps.desktop" "$ROOTFS/etc/skel/Desktop/All-Applications.desktop"
           sudo chmod +x "$ROOTFS/etc/skel/Desktop/All-Applications.desktop"
 
-          cat <<'EOF' | sudo tee "$ROOTFS/etc/dconf/db/local.d/01-lumix-os" >/dev/null
-[org/gnome/desktop/background]
-picture-uri='file:///usr/share/backgrounds/lumix/lumix-wallpaper.png'
-picture-uri-dark='file:///usr/share/backgrounds/lumix/lumix-wallpaper.png'
-picture-options='zoom'
+          sudo tee "$ROOTFS/etc/dconf/db/local.d/01-lumix" >/dev/null <<'EOF'
+          [org/gnome/desktop/background]
+          picture-uri='file:///usr/share/backgrounds/lumix/wallpaper.png'
+          picture-uri-dark='file:///usr/share/backgrounds/lumix/wallpaper.png'
+          picture-options='zoom'
 
-[org/gnome/desktop/screensaver]
-picture-uri='file:///usr/share/backgrounds/lumix/lumix-wallpaper.png'
+          [org/gnome/desktop/interface]
+          color-scheme='prefer-dark'
 
-[org/gnome/desktop/interface]
-color-scheme='prefer-dark'
-gtk-theme='ZorinPurple-Dark'
-
-[org/gnome/shell]
-favorite-apps=['lumix-all-apps.desktop', 'firefox.desktop', 'org.gnome.Nautilus.desktop', 'org.gnome.Terminal.desktop']
-
-[org/gnome/shell/extensions/zorin-taskbar]
-panel-position='BOTTOM'
-panel-alignment='CENTER'
-isolate-workspaces=true
-EOF
+          [org/gnome/shell/extensions/zorin-taskbar]
+          panel-position='BOTTOM'
+          panel-alignment='CENTER'
+          EOF
 
           if [ -f "$ROOTFS/usr/bin/apt-get" ]; then
             sudo mount --bind /dev "$ROOTFS/dev"
             sudo mount --bind /proc "$ROOTFS/proc"
             sudo mount --bind /sys "$ROOTFS/sys"
-
-            sudo chroot "$ROOTFS" /bin/bash <<'CHROOT_EOF'
-set -e
-export DEBIAN_FRONTEND=noninteractive
-apt-get update -y || true
-apt-get install -y --no-install-recommends \
-  vlc \
-  gimp \
-  inkscape \
-  audacious \
-  gparted \
-  htop \
-  neofetch \
-  curl \
-  wget \
-  git \
-  python3-tk \
-  python3-pil \
-  p7zip-full \
-  unzip \
-  zip \
-  synaptic \
-  baobab \
-  zenity \
-  jq \
-  tree \
-  tmux || true
-
-dconf update || true
-plymouth-set-default-theme -R lumix || true
-update-initramfs -u || true
-apt-get clean
-CHROOT_EOF
-
+            sudo chroot "$ROOTFS" /bin/bash <<'CHROOT_DONE'
+          set -e
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -y || true
+          apt-get install -y --no-install-recommends \
+            vlc gimp inkscape audacious gparted htop neofetch curl wget git \
+            python3-tk python3-pil p7zip-full unzip zip synaptic baobab zenity jq tree tmux || true
+          dconf update || true
+          plymouth-set-default-theme -R lumix || true
+          update-initramfs -u || true
+          apt-get clean
+          CHROOT_DONE
             sudo umount -lf "$ROOTFS/dev" "$ROOTFS/proc" "$ROOTFS/sys" 2>/dev/null || true
           fi
 
-      # ========================================================================
-      # 07. تحديث قوائم الإقلاع وإعادة ضغط SquashFS وحزم ملف ISO النهائي
-      # ========================================================================
-      - name: 07 - Update Boot Menus, Repack SquashFS and Build Final ISO
+      - name: 06 - Repack SquashFS & Build Final ISO
         run: |
           set -e
-          echo "=== [07] Updating boot menus, repacking SquashFS, and building Lumix OS ISO ==="
-          ISO_DIR=~/lumix-zorin-work/iso_edit
-          ROOTFS=~/lumix-zorin-work/squashfs_root
-          ORIG_IMG=$(cat ~/lumix-zorin-work/root_img_path.txt)
-
-          NEW_INITRD=$(ls "$ROOTFS/boot/initrd.img-"* 2>/dev/null | head -n 1 || true)
-          OLD_INITRD=$(find "$ISO_DIR" -name "initrd*" -type f 2>/dev/null | head -n 1 || true)
-          if [ -n "$NEW_INITRD" ] && [ -n "$OLD_INITRD" ]; then
-            sudo cp "$NEW_INITRD" "$OLD_INITRD"
-          fi
+          ISO_DIR=~/lumix-work/iso_edit
+          ROOTFS=~/lumix-work/squashfs_root
+          ORIG_IMG=$(cat ~/lumix-work/root_img.txt)
 
           find "$ISO_DIR" -maxdepth 4 -type f \( -name "*.cfg" -o -name "*.txt" \) 2>/dev/null | while read -r cfg; do
-            sudo sed -i 's/Try or Install Zorin OS/Try or Install Lumix OS/g' "$cfg" || true
-            sudo sed -i 's/Zorin OS/Lumix OS/g' "$cfg" || true
-            sudo sed -i 's/Zorin/Lumix OS/g' "$cfg" || true
+            sudo sed -i 's/Zorin OS/Lumix OS/g; s/Zorin/Lumix OS/g' "$cfg" 2>/dev/null || true
           done
 
           sudo mkdir -p "$(dirname "$ORIG_IMG")"
           sudo rm -f "$ORIG_IMG"
           sudo mksquashfs "$ROOTFS" "$ORIG_IMG" -comp xz -b 1048576 -noappend
-
-          if [ -f "$ISO_DIR/md5sum.txt" ]; then
-            (cd "$ISO_DIR" && find . -type f ! -name "md5sum.txt" -exec md5sum {} + | sudo tee md5sum.txt >/dev/null)
-          fi
 
           cd "$ISO_DIR"
           if [ -f "isolinux/isolinux.bin" ] && [ -f "boot/grub/efi.img" ]; then
@@ -548,24 +373,21 @@ CHROOT_EOF
               -e boot/grub/efi.img \
               -no-emul-boot \
               -isohybrid-gpt-basdat \
-              -o ~/lumix-zorin-work/Lumix-OS-1.0-ZorinBase.iso \
+              -o ~/lumix-work/Lumix-OS-1.0-ZorinBase.iso \
               .
           else
             sudo xorriso -as mkisofs \
               -r -J -joliet-long -l \
               -V "LUMIX_OS_1_0" \
-              -o ~/lumix-zorin-work/Lumix-OS-1.0-ZorinBase.iso \
+              -o ~/lumix-work/Lumix-OS-1.0-ZorinBase.iso \
               .
           fi
 
-          ls -lh ~/lumix-zorin-work/Lumix-OS-1.0-ZorinBase.iso
+          ls -lh ~/lumix-work/Lumix-OS-1.0-ZorinBase.iso
 
-      # ========================================================================
-      # 08. رفع ملف الأيزو النهائي للتحميل من GitHub Actions
-      # ========================================================================
-      - name: 08 - Upload Lumix-OS-1.0-ZorinBase.iso Artifact
+      - name: 07 - Upload Lumix OS ISO Artifact
         uses: actions/upload-artifact@v4
         with:
           name: Lumix-OS-1.0-ZorinBase.iso
-          path: ~/lumix-zorin-work/Lumix-OS-1.0-ZorinBase.iso
+          path: ~/lumix-work/Lumix-OS-1.0-ZorinBase.iso
           retention-days: 7
