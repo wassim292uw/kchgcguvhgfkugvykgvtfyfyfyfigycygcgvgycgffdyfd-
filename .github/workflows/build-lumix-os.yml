@@ -1,4 +1,4 @@
-name: Build Lumix OS Full ISO
+name: Build Lumix OS ISO linux Full ISO
 
 on:
   workflow_dispatch:
@@ -13,13 +13,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y live-build debootstrap squashfs-tools xorriso imagemagick debian-archive-keyring
 
-      - name: 2. تهيئة قاعدة Debian Bookworm النظيفة مع المرايا الصحيحة
+      - name: 2. تهيئة قاعدة Debian Bookworm النظيفة بوضع Debian الصحيح
         run: |
           rm -rf ~/lumix-os-build
           mkdir -p ~/lumix-os-build && cd ~/lumix-os-build
           lb config \
+            --mode debian \
             --distribution bookworm \
             --architecture amd64 \
+            --archive-areas "main contrib non-free non-free-firmware" \
             --debian-installer none \
             --binary-images iso-hybrid \
             --mirror-bootstrap "http://deb.debian.org/debian" \
@@ -27,6 +29,7 @@ jobs:
             --mirror-chroot-security "http://security.debian.org/debian-security" \
             --mirror-binary "http://deb.debian.org/debian" \
             --mirror-binary-security "http://security.debian.org/debian-security" \
+            --keyring-packages "debian-archive-keyring" \
             --bootappend-live "boot=live components quiet splash" \
             --iso-application "Lumix OS" \
             --iso-publisher "Lumix OS Project" \
@@ -78,6 +81,7 @@ jobs:
           git
           python3
           python3-pip
+          python3-tk
           nodejs
           default-jre
           p7zip-full
@@ -91,7 +95,7 @@ jobs:
           zenity
           EOF
 
-      - name: 4. ضبط هوية النظام باسم Lumix OS وحذف الخلفية الافتراضية
+      - name: 4. ضبط هوية النظام باسم Lumix OS
         run: |
           cd ~/lumix-os-build
           mkdir -p config/includes.chroot/etc
@@ -113,7 +117,6 @@ jobs:
           mkdir -p config/includes.chroot/usr/local/bin
           mkdir -p config/includes.chroot/etc/skel/Desktop
 
-          # توليد خلفية داكنة مع شكل هندسي هرمي بنفسجي/أزرق وشعار Lumix OS
           convert -size 1920x1080 xc:"#06050c" \
             -fill none -stroke "#38bdf8" -strokewidth 5 \
             -draw "polygon 960,180 620,760 1300,760" \
@@ -123,7 +126,6 @@ jobs:
             -fill "#c084fc" -pointsize 24 -annotate +0+345 "Activities • Dark Edition" \
             config/includes.chroot/usr/share/backgrounds/lumix/lumix-wallpaper.png
 
-          # توليد شعار الإقلاع
           convert -size 512x512 xc:"#000000" \
             -fill none -stroke "#38bdf8" -strokewidth 6 \
             -draw "polygon 256,60 80,360 432,360" \
@@ -173,12 +175,11 @@ jobs:
           Plymouth.SetRefreshFunction(refresh_callback);
           EOF
 
-          # أداة تفتح نافذة تعرض جميع تطبيقات النظام المثبتة عند الضغط عليها من سطح المكتب
           cat <<'EOF' > config/includes.chroot/usr/local/bin/lumix-all-apps
           #!/usr/bin/env python3
           import tkinter as tk
           from tkinter import ttk
-          import glob, os, subprocess
+          import glob, subprocess
 
           apps = []
           for path in sorted(glob.glob("/usr/share/applications/*.desktop")):
@@ -270,14 +271,11 @@ jobs:
           #!/bin/bash
           set -e
 
-          # حذف خلفيات سطح المكتب الافتراضية الأخرى والإبقاء على خلفية Lumix OS فقط
           rm -rf /usr/share/backgrounds/xfce/* /usr/share/backgrounds/images/* 2>/dev/null || true
           cp /usr/share/backgrounds/lumix/lumix-wallpaper.png /usr/share/backgrounds/xfce/lumix-wallpaper.png 2>/dev/null || true
 
-          # تفعيل شعار الإقلاع LumixOS
           plymouth-set-default-theme -R lumix || true
 
-          # ضبط الثيم الداكن وخلفية الهرم المضيء للمستخدم الافتراضي
           mkdir -p /etc/skel/.config/xfce4/xfconf/xfce-perchannel-xml
           cat <<'XML' > /etc/skel/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml
           <?xml version="1.0" encoding="UTF-8"?>
@@ -304,7 +302,6 @@ jobs:
           </channel>
           XML
 
-          # جعل شريط المهام في الأسفل على شكل Dock داكن مع قائمة التطبيقات
           cat <<'XML' > /etc/skel/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml
           <?xml version="1.0" encoding="UTF-8"?>
           <channel name="xfce4-panel" version="1.0">
@@ -334,7 +331,6 @@ jobs:
           </channel>
           XML
 
-          # تفعيل LightDM بالوضع الداكن
           mkdir -p /etc/lightdm
           cat <<'CONF' > /etc/lightdm/lightdm-gtk-greeter.conf
           [greeter]
