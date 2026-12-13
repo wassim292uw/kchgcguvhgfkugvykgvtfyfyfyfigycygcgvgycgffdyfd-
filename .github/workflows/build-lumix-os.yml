@@ -1,4 +1,4 @@
-name: Build Real Lumix OS ISO (Full System & All Customizations)
+name: Build Full Lumix OS ISO (Large System & All Customizations)
 
 on:
   workflow_dispatch:
@@ -7,7 +7,7 @@ on:
       - ".github/workflows/build-lumix-os.yml"
 
 jobs:
-  build-real-lumix:
+  build-full-lumix:
     runs-on: ubuntu-latest
     timeout-minutes: 180
 
@@ -36,8 +36,8 @@ jobs:
       - name: 02 - Download Zorin OS 18 ISO & Build Full Root Filesystem
         run: |
           set -e
-          sudo rm -rf ~/lumix-real-work
-          mkdir -p ~/lumix-real-work/iso_edit/casper ~/lumix-real-work/squashfs_root ~/lumix-real-work/assets
+          sudo rm -rf ~/lumix-full-work
+          mkdir -p ~/lumix-full-work/iso_edit/casper ~/lumix-full-work/squashfs_root ~/lumix-full-work/assets
 
           URLS=(
             "https://distro.ibiblio.org/zorinos/18/Zorin-OS-18.2-Core-64-bit.iso"
@@ -50,9 +50,9 @@ jobs:
           OK=0
           for u in "${URLS[@]}"; do
             echo "Downloading Zorin OS ISO from: $u"
-            rm -f ~/lumix-real-work/zorin.iso
-            if curl -fSL --retry 3 --retry-delay 5 "$u" -o ~/lumix-real-work/zorin.iso; then
-              if [ -s ~/lumix-real-work/zorin.iso ] && file ~/lumix-real-work/zorin.iso | grep -qiE "ISO 9660|DOS/MBR boot sector"; then
+            rm -f ~/lumix-full-work/zorin.iso
+            if curl -fSL --retry 3 --retry-delay 5 "$u" -o ~/lumix-full-work/zorin.iso; then
+              if [ -s ~/lumix-full-work/zorin.iso ] && file ~/lumix-full-work/zorin.iso | grep -qiE "ISO 9660|DOS/MBR boot sector"; then
                 OK=1
                 break
               fi
@@ -60,34 +60,34 @@ jobs:
           done
 
           test "$OK" -eq 1
-          7z x ~/lumix-real-work/zorin.iso -o~/lumix-real-work/iso_edit -y >/dev/null
+          7z x ~/lumix-full-work/zorin.iso -o~/lumix-full-work/iso_edit -y >/dev/null
 
           EXTRACTED_SQUASH=0
           while IFS= read -r line; do
             fp=$(echo "$line" | cut -d' ' -f2-)
             if sudo unsquashfs -s "$fp" >/dev/null 2>&1; then
               echo "Extracting SquashFS directly from: $fp"
-              sudo unsquashfs -d ~/lumix-real-work/squashfs_root "$fp"
-              echo "$fp" > ~/lumix-real-work/target_squash.txt
+              sudo unsquashfs -d ~/lumix-full-work/squashfs_root "$fp"
+              echo "$fp" > ~/lumix-full-work/target_squash.txt
               EXTRACTED_SQUASH=1
               break
             fi
-          done < <(find ~/lumix-real-work/iso_edit -type f -size +50M -printf "%s %p\n" | sort -rn)
+          done < <(find ~/lumix-full-work/iso_edit -type f -size +50M -printf "%s %p\n" | sort -rn)
 
           if [ "$EXTRACTED_SQUASH" -ne 1 ]; then
-            echo "Building real Ubuntu 24.04 (Zorin 18 base) rootfs via debootstrap..."
-            sudo debootstrap --arch=amd64 --variant=minbase noble ~/lumix-real-work/squashfs_root http://archive.ubuntu.com/ubuntu/
-            mkdir -p ~/lumix-real-work/iso_edit/casper
-            echo ~/lumix-real-work/iso_edit/casper/filesystem.squashfs > ~/lumix-real-work/target_squash.txt
+            echo "Building full Ubuntu 24.04 (Zorin 18 base) rootfs via debootstrap..."
+            sudo debootstrap --arch=amd64 noble ~/lumix-full-work/squashfs_root http://archive.ubuntu.com/ubuntu/
+            mkdir -p ~/lumix-full-work/iso_edit/casper
+            echo ~/lumix-full-work/iso_edit/casper/filesystem.squashfs > ~/lumix-full-work/target_squash.txt
           fi
 
-          sudo du -sh ~/lumix-real-work/squashfs_root
+          sudo du -sh ~/lumix-full-work/squashfs_root
 
       - name: 03 - Generate Pyramid Logos, Black Boot Splash, Wallpaper & Installer Slides
         run: |
           set -e
-          ASSETS=~/lumix-real-work/assets
-          ROOTFS=~/lumix-real-work/squashfs_root
+          ASSETS=~/lumix-full-work/assets
+          ROOTFS=~/lumix-full-work/squashfs_root
 
           convert -size 256x256 xc:none \
             -fill none -stroke "#38bdf8" -strokewidth 10 \
@@ -139,8 +139,8 @@ jobs:
       - name: 04 - Erase Old Boot Splash & Rebrand Root System
         run: |
           set -e
-          ROOTFS=~/lumix-real-work/squashfs_root
-          ASSETS=~/lumix-real-work/assets
+          ROOTFS=~/lumix-full-work/squashfs_root
+          ASSETS=~/lumix-full-work/assets
 
           sudo find "$ROOTFS/usr/share/plymouth/themes" -mindepth 1 -maxdepth 1 \
             ! -name "lumix" ! -name "details" ! -name "text" -exec rm -rf {} + 2>/dev/null || true
@@ -210,19 +210,10 @@ jobs:
           ID_LIKE="ubuntu debian"
           EOF
 
-          if [ -d "$ROOTFS/usr/share/ubiquity-slideshow" ]; then
-            sudo find "$ROOTFS/usr/share/ubiquity-slideshow" -type f \( -name "*.png" -o -name "*.jpg" \) 2>/dev/null | while read -r s_img; do
-              sudo cp "$ASSETS/installer-final.png" "$s_img" 2>/dev/null || true
-            done
-            sudo find "$ROOTFS/usr/share/ubiquity-slideshow" -type f \( -name "*.html" -o -name "*.js" -o -name "*.css" \) 2>/dev/null | while read -r s_txt; do
-              sudo sed -i 's/Zorin OS/Lumix OS/g; s/Zorin/Lumix OS/g' "$s_txt" 2>/dev/null || true
-            done
-          fi
-
-      - name: 05 - Install Real Packages, Lumix Terminal, Centered Dock & All-Apps Launcher
+      - name: 05 - Install Full Desktop, Apps, Lumix Terminal & All-Apps Launcher
         run: |
           set -e
-          ROOTFS=~/lumix-real-work/squashfs_root
+          ROOTFS=~/lumix-full-work/squashfs_root
           sudo mkdir -p "$ROOTFS/usr/local/bin" "$ROOTFS/etc/skel/Desktop" "$ROOTFS/usr/share/applications" "$ROOTFS/etc/dconf/db/local.d"
 
           sudo tee "$ROOTFS/usr/local/bin/lumix-apps" >/dev/null <<'EOF'
@@ -339,12 +330,14 @@ jobs:
           sudo chroot "$ROOTFS" /bin/bash <<'CHROOT_DONE'
           set -e
           export DEBIAN_FRONTEND=noninteractive
+          echo "deb http://archive.ubuntu.com/ubuntu noble main universe restricted multiverse" > /etc/apt/sources.list
           apt-get update -y
           apt-get install -y --no-install-recommends \
-            xfce4 xfce4-terminal dbus-x11 xinit \
+            xfce4 xfce4-terminal xfce4-goodies dbus-x11 xinit \
             vlc gimp inkscape audacious gparted htop neofetch curl wget git \
             python3-tk python3-pil p7zip-full unzip zip synaptic baobab zenity jq tree tmux \
-            nano vim mousepad ristretto parole thunar network-manager || true
+            nano vim mousepad ristretto parole thunar network-manager \
+            libreoffice-writer libreoffice-calc build-essential
           dconf update || true
           apt-get clean
           CHROOT_DONE
@@ -359,16 +352,12 @@ jobs:
 
           sudo du -sh "$ROOTFS"
 
-      - name: 06 - Repack Real SquashFS & Build Final ISO
+      - name: 06 - Repack Full SquashFS & Build Final ISO
         run: |
           set -e
-          ISO_DIR=~/lumix-real-work/iso_edit
-          ROOTFS=~/lumix-real-work/squashfs_root
-          ORIG_IMG=$(cat ~/lumix-real-work/target_squash.txt)
-
-          find "$ISO_DIR" -maxdepth 4 -type f \( -name "*.cfg" -o -name "*.txt" \) 2>/dev/null | while read -r cfg; do
-            sudo sed -i 's/Zorin OS/Lumix OS/g; s/Zorin/Lumix OS/g' "$cfg" 2>/dev/null || true
-          done
+          ISO_DIR=~/lumix-full-work/iso_edit
+          ROOTFS=~/lumix-full-work/squashfs_root
+          ORIG_IMG=$(cat ~/lumix-full-work/target_squash.txt)
 
           sudo mkdir -p "$(dirname "$ORIG_IMG")"
           sudo rm -f "$ORIG_IMG"
@@ -376,33 +365,17 @@ jobs:
           ls -lh "$ORIG_IMG"
 
           cd "$ISO_DIR"
-          if [ -f "isolinux/isolinux.bin" ] && [ -f "boot/grub/efi.img" ]; then
-            sudo xorriso -as mkisofs \
-              -r -J -joliet-long -l -cache-inodes \
-              -iso-level 3 \
-              -V "LUMIX_OS_1_0" \
-              -b isolinux/isolinux.bin \
-              -c isolinux/boot.cat \
-              -no-emul-boot -boot-load-size 4 -boot-info-table \
-              -eltorito-alt-boot \
-              -e boot/grub/efi.img \
-              -no-emul-boot \
-              -isohybrid-gpt-basdat \
-              -o ~/lumix-real-work/Lumix-OS-1.0-ZorinBase.iso \
-              .
-          else
-            sudo xorriso -as mkisofs \
-              -r -J -joliet-long -l \
-              -V "LUMIX_OS_1_0" \
-              -o ~/lumix-real-work/Lumix-OS-1.0-ZorinBase.iso \
-              .
-          fi
+          sudo xorriso -as mkisofs \
+            -r -J -joliet-long -l \
+            -V "LUMIX_OS_1_0" \
+            -o ~/lumix-full-work/Lumix-OS-1.0-ZorinBase.iso \
+            .
 
-          ls -lh ~/lumix-real-work/Lumix-OS-1.0-ZorinBase.iso
+          ls -lh ~/lumix-full-work/Lumix-OS-1.0-ZorinBase.iso
 
-      - name: 07 - Upload Final Real Lumix OS ISO Artifact
+      - name: 07 - Upload Final Full Lumix OS ISO Artifact
         uses: actions/upload-artifact@v4
         with:
           name: Lumix-OS-1.0-ZorinBase.iso
-          path: ~/lumix-real-work/Lumix-OS-1.0-ZorinBase.iso
+          path: ~/lumix-full-work/Lumix-OS-1.0-ZorinBase.iso
           retention-days: 7
