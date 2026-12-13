@@ -1,364 +1,145 @@
-name: Build Lumix OS Ultimate (Zorin OS Base) ISO
+name: Build Lumix OS Complete ISO (Unpack - Edit - Repack)
 
 on:
   workflow_dispatch:
 
 jobs:
-  build-lumix-ultimate:
+  build-lumix-complete:
     runs-on: ubuntu-latest
     timeout-minutes: 180
 
     steps:
-      # ==============================================================================
-      # STEP 01: تجهيز بيئة الخادم السحابي وأدوات بناء التوزيعة والرسوميات
-      # ==============================================================================
-      - name: 01 - Prepare Host Environment and Build Dependencies
+      # ========================================================================
+      # 01. تجهيز بيئة الخادم السحابي وأدوات فك الضغط والرسوميات وحزم ISO
+      # ========================================================================
+      - name: 01 - Prepare Environment and Unpack/Repack Tools
         run: |
           set -e
-          echo "=================================================================="
-          echo " [STEP 01] Preparing Cloud Build Server for Lumix OS (Zorin Base)"
-          echo "=================================================================="
+          echo "=== [01] Installing unpack, image generation, and ISO build tools ==="
           export DEBIAN_FRONTEND=noninteractive
           sudo apt-get update -y
           sudo apt-get install -y \
-            live-build \
-            debootstrap \
+            p7zip-full \
             squashfs-tools \
             xorriso \
             isolinux \
             syslinux-common \
             grub-pc-bin \
             grub-efi-amd64-bin \
-            mtools \
-            dosfstools \
             imagemagick \
-            ubuntu-keyring \
-            ca-certificates \
             curl \
             wget \
-            gnupg \
             rsync \
-            python3
+            python3 \
+            file
 
-      # ==============================================================================
-      # STEP 02: تهيئة قاعدة Ubuntu Jammy 22.04 كأساس لنظام Zorin OS
-      # ==============================================================================
-      - name: 02 - Initialize Clean Ubuntu Jammy Base for Zorin OS
+      # ========================================================================
+      # 02. تحميل ملف ISO الأساسي وفك ضغطه واستخراج نظام الملفات SquashFS
+      # ========================================================================
+      - name: 02 - Download Base ISO, Extract Contents and Unpack SquashFS
         run: |
           set -e
-          echo "=================================================================="
-          echo " [STEP 02] Initializing Clean Base Workspace"
-          echo "=================================================================="
-          sudo rm -rf ~/lumix-zorin-build
-          mkdir -p ~/lumix-zorin-build
-          cd ~/lumix-zorin-build
+          echo "=== [02] Downloading base ISO and extracting filesystem ==="
+          sudo rm -rf ~/lumix-workspace
+          mkdir -p ~/lumix-workspace/iso_edit ~/lumix-workspace/squashfs_root ~/lumix-workspace/assets
 
-          lb config \
-            --mode ubuntu \
-            --distribution jammy \
-            --architecture amd64 \
-            --archive-areas "main restricted universe multiverse" \
-            --debian-installer none \
-            --binary-images iso-hybrid \
-            --mirror-bootstrap "http://archive.ubuntu.com/ubuntu" \
-            --mirror-chroot "http://archive.ubuntu.com/ubuntu" \
-            --mirror-chroot-security "http://security.ubuntu.com/ubuntu" \
-            --mirror-binary "http://archive.ubuntu.com/ubuntu" \
-            --mirror-binary-security "http://security.ubuntu.com/ubuntu" \
-            --keyring-packages "ubuntu-keyring" \
-            --apt-indices true \
-            --apt-recommends true \
-            --apt-secure true \
-            --bootappend-live "boot=casper quiet splash" \
-            --iso-application "Lumix OS" \
-            --iso-publisher "Lumix OS Official Project" \
-            --iso-volume "Lumix-OS-1.0"
+          BASE_ISO_URL="https://cdimage.debian.org/cdimage/archive/12.8.0-live/amd64/iso-hybrid/debian-live-12.8.0-amd64-xfce.iso"
+          curl -fSL --retry 5 --retry-delay 5 "$BASE_ISO_URL" -o ~/lumix-workspace/base.iso
 
-      # ==============================================================================
-      # STEP 03: إضافة مستودعات Zorin OS الرسمية ومفاتيح التحقق
-      # ==============================================================================
-      - name: 03 - Configure Official Zorin OS Repositories
-        run: |
-          set -e
-          echo "=================================================================="
-          echo " [STEP 03] Adding Zorin OS 17 (Jammy) Repositories"
-          echo "=================================================================="
-          cd ~/lumix-zorin-build
-          mkdir -p config/archives
+          7z x ~/lumix-workspace/base.iso -o~/lumix-workspace/iso_edit -y
 
-          cat <<'EOF' > config/archives/zorin.list.chroot
-          deb http://packages.zorinos.com/stable jammy main
-          deb http://packages.zorinos.com/patches jammy main
-          deb http://packages.zorinos.com/apps jammy main
-          deb http://packages.zorinos.com/drivers jammy main restricted
-          EOF
-
-          cp config/archives/zorin.list.chroot config/archives/zorin.list.binary
-
-          curl -fsSL https://packages.zorinos.com/zorin-os-keyring.gpg -o config/archives/zorin.key.chroot || \
-          gpg --batch --keyserver keyserver.ubuntu.com --recv-keys 350D72F46C5E225D && \
-          gpg --batch --export 350D72F46C5E225D > config/archives/zorin.key.chroot || true
-
-          if [ -s config/archives/zorin.key.chroot ]; then
-            cp config/archives/zorin.key.chroot config/archives/zorin.key.binary
-          else
-            rm -f config/archives/zorin.key.chroot
+          SQUASH_FILE=$(find ~/lumix-workspace/iso_edit -name "*.squashfs" | head -n 1)
+          if [ -z "$SQUASH_FILE" ]; then
+            echo "ERROR: Could not locate squashfs image inside extracted ISO!"
+            exit 1
           fi
+          echo "Extracting squashfs from: $SQUASH_FILE"
+          sudo unsquashfs -d ~/lumix-workspace/squashfs_root "$SQUASH_FILE"
 
-      # ==============================================================================
-      # STEP 04: قائمة الحزم الضخمة (سطح المكتب + المثبت الحقيقي + أكثر من 55 تطبيقاً)
-      # ==============================================================================
-      - name: 04 - Add Desktop Environment, Calamares Installer & 55+ Apps
+      # ========================================================================
+      # 03. توليد شعار الهرم وخلفية النظام وشاشة الإقلاع السوداء وشرائح المثبت
+      # ========================================================================
+      - name: 03 - Generate Pyramid Assets, Black Boot Splash & Installer Slides
         run: |
           set -e
-          echo "=================================================================="
-          echo " [STEP 04] Adding Desktop, Calamares Installer & 55+ Applications"
-          echo "=================================================================="
-          cd ~/lumix-zorin-build
-          mkdir -p config/package-lists
+          echo "=== [03] Generating Lumix OS pyramid artwork and boot/installer visuals ==="
+          ASSETS=~/lumix-workspace/assets
+          ROOTFS=~/lumix-workspace/squashfs_root
 
-          # 1. حزم النواة والإقلاع الحي والمثبت الرسومي الحقيقي Calamares
-          cat <<'EOF' > config/package-lists/01-lumix-core.list.chroot
-          casper
-          lupin-casper
-          discover
-          laptop-detect
-          os-prober
-          linux-generic
-          network-manager
-          network-manager-gnome
-          plymouth
-          plymouth-themes
-          calamares
-          qml-module-qtquick2
-          qml-module-qtquick-controls
-          qml-module-qtquick-controls2
-          qml-module-qtquick-layouts
-          qml-module-qtquick-window2
-          EOF
+          # 1. شعار الهرم الهندسي المتوهج (للشعار، شريط المهام، الإعدادات، وموجه الأوامر)
+          convert -size 256x256 xc:none \
+            -fill none -stroke "#38bdf8" -strokewidth 10 \
+            -draw "polygon 128,20 20,218 236,218" \
+            -fill none -stroke "#a855f7" -strokewidth 7 \
+            -draw "line 128,20 128,218 line 20,218 182,119 line 236,218 74,119" \
+            -fill none -stroke "#e879f9" -strokewidth 4 \
+            -draw "polygon 128,66 74,166 182,166" \
+            "$ASSETS/lumix-pyramid-icon.png"
 
-          # 2. بيئة سطح المكتب الداكنة والثيمات والأيقونات
-          cat <<'EOF' > config/package-lists/02-lumix-desktop.list.chroot
-          xfce4
-          xfce4-goodies
-          xfce4-whiskermenu-plugin
-          xfce4-pulseaudio-plugin
-          xfce4-power-manager
-          xfce4-screenshooter
-          xfce4-taskmanager
-          xfce4-terminal
-          xfce4-notifyd
-          lightdm
-          lightdm-gtk-greeter
-          arc-theme
-          papirus-icon-theme
-          dmz-cursor-theme
-          fonts-noto-core
-          fonts-noto-extra
-          fonts-noto-color-emoji
-          fonts-dejavu-core
-          dbus-x11
-          policykit-1-gnome
-          gvfs
-          gvfs-backends
-          EOF
-
-          # 3. أكثر من 55 تطبيقاً وأداة شاملة
-          cat <<'EOF' > config/package-lists/03-lumix-apps.list.chroot
-          firefox
-          thunar
-          thunar-archive-plugin
-          thunar-media-tags-plugin
-          mousepad
-          ristretto
-          vlc
-          audacious
-          rhythmbox
-          cheese
-          gimp
-          inkscape
-          krita
-          libreoffice-writer
-          libreoffice-calc
-          libreoffice-impress
-          libreoffice-draw
-          evince
-          file-roller
-          gnome-calculator
-          gparted
-          gnome-disk-utility
-          baobab
-          gnome-system-monitor
-          htop
-          btop
-          neofetch
-          screenfetch
-          inxi
-          curl
-          wget
-          git
-          python3
-          python3-pip
-          python3-tk
-          python3-pil
-          nodejs
-          npm
-          default-jre
-          gcc
-          g++
-          make
-          cmake
-          p7zip-full
-          unzip
-          zip
-          tar
-          xz-utils
-          transmission-gtk
-          remmina
-          filezilla
-          synaptic
-          bleachbit
-          zenity
-          yad
-          jq
-          tree
-          nano
-          vim
-          tmux
-          ncdu
-          net-tools
-          openssh-client
-          EOF
-
-      # ==============================================================================
-      # STEP 05: تغيير هوية النظام بالكامل إلى Lumix OS في جميع ملفات النظام والإقلاع
-      # ==============================================================================
-      - name: 05 - Complete System Rebranding to Lumix OS
-        run: |
-          set -e
-          echo "=================================================================="
-          echo " [STEP 05] Rebranding Entire Operating System to Lumix OS"
-          echo "=================================================================="
-          cd ~/lumix-zorin-build
-          mkdir -p config/includes.chroot/etc
-          mkdir -p config/includes.chroot/etc/default
-          mkdir -p config/includes.chroot/etc/update-motd.d
-          mkdir -p config/includes.binary/boot/grub
-
-          # اسم الجهاز
-          echo "lumix-os" > config/includes.chroot/etc/hostname
-
-          # ملف الشبكة المحلي
-          cat <<'EOF' > config/includes.chroot/etc/hosts
-          127.0.0.1 localhost
-          127.0.1.1 lumix-os
-          ::1 localhost ip6-localhost ip6-loopback
-          ff02::1 ip6-allnodes
-          ff02::2 ip6-allrouters
-          EOF
-
-          # ملف هوية النظام الرئيسي
-          cat <<'EOF' > config/includes.chroot/etc/os-release
-          PRETTY_NAME="Lumix OS 1.0 (Dark Prism Edition)"
-          NAME="Lumix OS"
-          VERSION_ID="1.0"
-          VERSION="1.0 (Dark Prism)"
-          VERSION_CODENAME=jammy
-          ID=lumixos
-          ID_LIKE="zorin ubuntu debian"
-          HOME_URL="https://github.com/"
-          SUPPORT_URL="https://github.com/"
-          BUG_REPORT_URL="https://github.com/"
-          PRIVACY_POLICY_URL="https://github.com/"
-          UBUNTU_CODENAME=jammy
-          EOF
-
-          # ملف lsb-release
-          cat <<'EOF' > config/includes.chroot/etc/lsb-release
-          DISTRIB_ID=LumixOS
-          DISTRIB_RELEASE=1.0
-          DISTRIB_CODENAME=prism
-          DISTRIB_DESCRIPTION="Lumix OS 1.0 (Dark Prism Edition)"
-          EOF
-
-          # رسائل الطرفية وتسجيل الدخول
-          cat <<'EOF' > config/includes.chroot/etc/issue
-          Lumix OS 1.0 (Dark Prism Edition) \n \l
-
-          EOF
-
-          cat <<'EOF' > config/includes.chroot/etc/issue.net
-          Lumix OS 1.0 (Dark Prism Edition)
-          EOF
-
-          # إعدادات GRUB للنظام المثبت
-          cat <<'EOF' > config/includes.chroot/etc/default/grub
-          GRUB_DEFAULT=0
-          GRUB_TIMEOUT_STYLE=menu
-          GRUB_TIMEOUT=5
-          GRUB_DISTRIBUTOR="Lumix OS"
-          GRUB_CMDLINE_LINUX_DEFAULT="quiet splash"
-          GRUB_CMDLINE_LINUX=""
-          EOF
-
-      # ==============================================================================
-      # STEP 06: توليد خلفيات الهرم المضيء وشعار النظام وشاشة الإقلاع (Plymouth)
-      # ==============================================================================
-      - name: 06 - Generate Lumix OS Wallpapers, Logos & Plymouth Boot Splash
-        run: |
-          set -e
-          echo "=================================================================="
-          echo " [STEP 06] Generating Custom Wallpapers, Logos & Boot Splash"
-          echo "=================================================================="
-          cd ~/lumix-zorin-build
-          mkdir -p config/includes.chroot/usr/share/backgrounds/lumix
-          mkdir -p config/includes.chroot/usr/share/plymouth/themes/lumix
-          mkdir -p config/includes.chroot/usr/share/pixmaps/lumix
-          mkdir -p config/includes.chroot/usr/share/icons/hicolor/256x256/apps
-
-          # 1. خلفية سطح المكتب الرئيسية (الهرم الهندسي المتوهج بالبنفسجي والأزرق)
-          convert -size 1920x1080 xc:"#05040a" \
-            -fill none -stroke "#38bdf8" -strokewidth 5 \
-            -draw "polygon 960,150 580,780 1340,780" \
-            -fill none -stroke "#a855f7" -strokewidth 4 \
-            -draw "line 960,150 960,780 line 580,780 1150,465 line 1340,780 770,465" \
-            -fill none -stroke "#c084fc" -strokewidth 2 \
-            -draw "polygon 960,285 770,615 1150,615" \
-            -gravity center -fill "#f8fafc" -pointsize 68 -annotate +0+315 "LUMIX OS" \
-            -fill "#c084fc" -pointsize 25 -annotate +0+365 "Dark Prism Edition • Zorin Base" \
-            config/includes.chroot/usr/share/backgrounds/lumix/lumix-wallpaper.png
-
-          # 2. خلفية شاشة الدخول والمثبت
-          convert -size 1920x1080 radial-gradient:#18102c-#05040a \
-            -fill none -stroke "#7e22ce" -strokewidth 3 \
-            -draw "polygon 960,180 620,760 1300,760" \
-            config/includes.chroot/usr/share/backgrounds/lumix/lumix-login.png
-
-          # 3. أيقونة شعار النظام
-          convert -size 256x256 xc:transparent \
+          # 2. شاشة الإقلاع السوداء الكاملة (الهرم في الأعلى + اسم LumixOS تحته + دائرة التحميل بالأسفل)
+          convert -size 640x520 xc:"#000000" \
             -fill none -stroke "#38bdf8" -strokewidth 8 \
-            -draw "polygon 128,24 28,212 228,212" \
+            -draw "polygon 320,30 175,275 465,275" \
             -fill none -stroke "#a855f7" -strokewidth 6 \
-            -draw "line 128,24 128,212" \
-            config/includes.chroot/usr/share/pixmaps/lumix/lumix-logo.png
+            -draw "line 320,30 320,275 line 175,275 392,152 line 465,275 248,152" \
+            -fill none -stroke "#c084fc" -strokewidth 3 \
+            -draw "polygon 320,85 248,210 392,210" \
+            -gravity center -fill "#ffffff" -pointsize 56 -annotate +0+95 "LumixOS" \
+            -fill "#94a3b8" -pointsize 24 -annotate +0+142 "Welcome" \
+            "$ASSETS/lumix-boot-black.png"
 
-          cp config/includes.chroot/usr/share/pixmaps/lumix/lumix-logo.png \
-             config/includes.chroot/usr/share/icons/hicolor/256x256/apps/lumix-os.png
-
-          # 4. شعار شاشة الإقلاع Plymouth
-          convert -size 512x512 xc:"#000000" \
+          # 3. خلفية سطح المكتب الرئيسية (الهرم المتوهج على خلفية داكنة/سوداء)
+          convert -size 1920x1080 xc:"#040308" \
             -fill none -stroke "#38bdf8" -strokewidth 6 \
-            -draw "polygon 256,55 75,355 437,355" \
-            -fill none -stroke "#a855f7" -strokewidth 4 \
-            -draw "line 256,55 256,355" \
-            -gravity center -fill "#ffffff" -pointsize 50 -annotate +0+145 "LumixOS" \
-            -fill "#94a3b8" -pointsize 22 -annotate +0+185 "Welcome" \
-            config/includes.chroot/usr/share/plymouth/themes/lumix/logo.png
+            -draw "polygon 960,140 550,795 1370,795" \
+            -fill none -stroke "#a855f7" -strokewidth 5 \
+            -draw "line 960,140 960,795 line 550,795 1165,468 line 1370,795 755,468" \
+            -fill none -stroke "#c084fc" -strokewidth 2 \
+            -draw "polygon 960,280 755,625 1165,625" \
+            -gravity center -fill "#ffffff" -pointsize 72 -annotate +0+325 "LUMIX OS" \
+            -fill "#c084fc" -pointsize 26 -annotate +0+378 "Dark Prism Edition" \
+            "$ASSETS/lumix-wallpaper.png"
 
-          cat <<'EOF' > config/includes.chroot/usr/share/plymouth/themes/lumix/lumix.plymouth
+          # 4. صور مراحل المثبت (بما فيها المرحلة الأخيرة عند نسخ الملفات وتحميل النظام)
+          convert "$ASSETS/lumix-wallpaper.png" \
+            -gravity north -fill "#ffffff" -pointsize 44 -annotate +0+45 "Lumix OS Installer - Installing System" \
+            -gravity south -fill "#38bdf8" -pointsize 32 -annotate +0+45 "Copying Lumix OS Files & Loading System..." \
+            "$ASSETS/installer-stage-final.png"
+
+          convert "$ASSETS/lumix-wallpaper.png" \
+            -gravity north -fill "#ffffff" -pointsize 44 -annotate +0+45 "Lumix OS Installer - Finalizing Setup" \
+            -gravity south -fill "#c084fc" -pointsize 32 -annotate +0+45 "Lumix OS Installation Complete" \
+            "$ASSETS/installer-stage-done.png"
+
+          # نسخ الأصول إلى مسارات النظام داخل squashfs
+          sudo mkdir -p \
+            "$ROOTFS/usr/share/backgrounds/lumix" \
+            "$ROOTFS/usr/share/pixmaps/lumix" \
+            "$ROOTFS/usr/share/plymouth/themes/lumix" \
+            "$ROOTFS/usr/share/installer/lumix/slides"
+
+          sudo cp "$ASSETS/lumix-wallpaper.png" "$ROOTFS/usr/share/backgrounds/lumix/lumix-wallpaper.png"
+          sudo cp "$ASSETS/lumix-pyramid-icon.png" "$ROOTFS/usr/share/pixmaps/lumix/lumix-pyramid.png"
+          sudo cp "$ASSETS/lumix-boot-black.png" "$ROOTFS/usr/share/plymouth/themes/lumix/splash.png"
+          sudo cp "$ASSETS/installer-stage-final.png" "$ROOTFS/usr/share/installer/lumix/slides/stage-final.png"
+          sudo cp "$ASSETS/installer-stage-done.png" "$ROOTFS/usr/share/installer/lumix/slides/stage-done.png"
+
+      # ========================================================================
+      # 04. مسح شاشة الإقلاع الافتراضية وتفعيل شاشة LumixOS السوداء بالدائرة الدوارة
+      # ========================================================================
+      - name: 04 - Erase Default Boot Themes & Install LumixOS Black Splash
+        run: |
+          set -e
+          echo "=== [04] Removing default boot themes and setting LumixOS black splash ==="
+          ROOTFS=~/lumix-workspace/squashfs_root
+
+          sudo find "$ROOTFS/usr/share/plymouth/themes" -mindepth 1 -maxdepth 1 \
+            ! -name "lumix" ! -name "details" ! -name "text" -exec rm -rf {} + 2>/dev/null || true
+
+          cat <<'EOF' | sudo tee "$ROOTFS/usr/share/plymouth/themes/lumix/lumix.plymouth" >/dev/null
           [Plymouth Theme]
-          Name=LumixOS Boot Theme
-          Description=Custom LumixOS Welcome Boot Splash
+          Name=LumixOS
+          Description=LumixOS Black Boot Screen with Pyramid and Spinning Dots
           ModuleName=script
 
           [script]
@@ -366,379 +147,286 @@ jobs:
           ScriptFile=/usr/share/plymouth/themes/lumix/lumix.script
           EOF
 
-          cat <<'EOF' > config/includes.chroot/usr/share/plymouth/themes/lumix/lumix.script
+          cat <<'EOF' | sudo tee "$ROOTFS/usr/share/plymouth/themes/lumix/lumix.script" >/dev/null
           Window.SetBackgroundTopColor(0.0, 0.0, 0.0);
           Window.SetBackgroundBottomColor(0.0, 0.0, 0.0);
 
-          logo_img = Image("logo.png");
-          logo_sprite = Sprite(logo_img);
-          logo_sprite.SetX(Window.GetWidth() / 2 - logo_img.GetWidth() / 2);
-          logo_sprite.SetY(Window.GetHeight() / 2 - logo_img.GetHeight() / 2 - 20);
+          splash_img = Image("splash.png");
+          splash_sprite = Sprite(splash_img);
+          splash_sprite.SetX(Window.GetWidth() / 2 - splash_img.GetWidth() / 2);
+          splash_sprite.SetY(Window.GetHeight() / 2 - splash_img.GetHeight() / 2 - 20);
 
+          dots = [];
           dot_count = 12;
           radius = 22;
           angle = 0;
-          dots = [];
 
           fun refresh_callback () {
-            angle += 0.14;
+            angle += 0.16;
             cx = Window.GetWidth() / 2;
-            cy = Window.GetHeight() / 2 + 215;
+            cy = Window.GetHeight() / 2 + 225;
             for (i = 0; i < dot_count; i++) {
               a = angle + (i * 2 * 3.14159 / dot_count);
               x = cx + Math.Cos(a) * radius;
               y = cy + Math.Sin(a) * radius;
               if (!dots[i]) {
-                dots[i] = Sprite(Image.Text("•", 0.75, 0.5, 1.0));
+                dots[i] = Sprite(Image.Text("•", 0.72, 0.45, 1.0));
               }
-              dots[i].SetPosition(x, y, 10);
+              dots[i].SetPosition(x, y, 25);
             }
           }
-
           Plymouth.SetRefreshFunction(refresh_callback);
           EOF
 
-      # ==============================================================================
-      # STEP 07: تخصيص المثبت الرسومي Calamares بالكامل باسم وشعار وثيم Lumix OS
-      # ==============================================================================
-      - name: 07 - Fully Rebrand Calamares Installer to Lumix OS Installer
+      # ========================================================================
+      # 05. تغيير النظام من الجذور (الاسم والشعار في الإعدادات والملفات) وحذف القديم
+      # ========================================================================
+      - name: 05 - Root-Level Rebranding, Old Wallpapers/Icons Cleanup & Terminal Rename
         run: |
           set -e
-          echo "=================================================================="
-          echo " [STEP 07] Rebranding Calamares Installer to Lumix OS"
-          echo "=================================================================="
-          cd ~/lumix-zorin-build
-          mkdir -p config/includes.chroot/etc/calamares/branding/lumix
-          mkdir -p config/includes.chroot/usr/share/calamares/branding/lumix
-          mkdir -p config/includes.chroot/etc/skel/Desktop
-          mkdir -p config/includes.chroot/usr/share/applications
+          echo "=== [05] Rebranding system identity, logos, wallpapers, and terminal ==="
+          ROOTFS=~/lumix-workspace/squashfs_root
+          ASSETS=~/lumix-workspace/assets
 
-          # نسخ الشعار والخلفية إلى مجلد المثبت
-          cp config/includes.chroot/usr/share/pixmaps/lumix/lumix-logo.png \
-             config/includes.chroot/etc/calamares/branding/lumix/lumix-logo.png
-          cp config/includes.chroot/usr/share/backgrounds/lumix/lumix-wallpaper.png \
-             config/includes.chroot/etc/calamares/branding/lumix/lumix-welcome.png
+          # حذف الخلفيات القديمة والصور غير المرغوبة وتثبيت خلفية الهرم فقط
+          sudo rm -rf "$ROOTFS/usr/share/backgrounds/xfce/"* \
+                      "$ROOTFS/usr/share/backgrounds/images/"* \
+                      "$ROOTFS/usr/share/desktop-base/"*wallpaper* 2>/dev/null || true
+          sudo mkdir -p "$ROOTFS/usr/share/backgrounds/xfce"
+          sudo cp "$ASSETS/lumix-wallpaper.png" "$ROOTFS/usr/share/backgrounds/xfce/lumix-wallpaper.png"
 
-          # ملف تعريف هوية المثبت (branding.desc)
-          cat <<'EOF' > config/includes.chroot/etc/calamares/branding/lumix/branding.desc
-          ---
-          componentName: lumix
+          # استبدال شعارات التوزيعة القديمة في الإعدادات و pixmaps و desktop-base بشعار الهرم
+          for logo_path in \
+            "$ROOTFS/usr/share/pixmaps/debian-logo.png" \
+            "$ROOTFS/usr/share/pixmaps/distributor-logo.png" \
+            "$ROOTFS/usr/share/desktop-base/debian-logos/logo-text-version-64.png" \
+            "$ROOTFS/usr/share/desktop-base/debian-logos/logo-text-version-128.png" \
+            "$ROOTFS/usr/share/desktop-base/debian-logos/logo-text-version-256.png"; do
+            sudo mkdir -p "$(dirname "$logo_path")"
+            sudo cp "$ASSETS/lumix-pyramid-icon.png" "$logo_path" 2>/dev/null || true
+          done
 
-          strings:
-              productName:         Lumix OS
-              shortProductName:    Lumix OS
-              version:             1.0
-              shortVersion:        1.0
-              versionedName:       Lumix OS 1.0 (Dark Prism)
-              shortVersionedName:  Lumix OS 1.0
-              bootloaderEntryName: Lumix OS
-              productUrl:          https://github.com/
-              supportUrl:          https://github.com/
-              knownIssuesUrl:      https://github.com/
-              releaseNotesUrl:     https://github.com/
+          sudo find "$ROOTFS/usr/share/icons" -name "distributor-logo*" -type f 2>/dev/null | while read -r icon_f; do
+            sudo cp "$ASSETS/lumix-pyramid-icon.png" "$icon_f" 2>/dev/null || true
+          done
 
-          images:
-              productLogo:         "lumix-logo.png"
-              productIcon:         "lumix-logo.png"
-              productWelcome:      "lumix-welcome.png"
-
-          slideshow:               "show.qml"
-
-          style:
-             sidebarBackground:    "#0c0918"
-             sidebarText:          "#e2e8f0"
-             sidebarTextSelect:    "#a855f7"
-             sidebarTextHighlight: "#ffffff"
+          # تحديث ملفات هوية النظام
+          echo "lumix-os" | sudo tee "$ROOTFS/etc/hostname" >/dev/null
+          cat <<'EOF' | sudo tee "$ROOTFS/etc/os-release" >/dev/null
+          PRETTY_NAME="Lumix OS 1.0"
+          NAME="Lumix OS"
+          VERSION_ID="1.0"
+          VERSION="1.0 (Lumix OS)"
+          ID=lumixos
+          LOGO=lumix-pyramid
           EOF
 
-          # شرائح العرض أثناء التثبيت (show.qml)
-          cat <<'EOF' > config/includes.chroot/etc/calamares/branding/lumix/show.qml
-          import QtQuick 2.0;
-          import calamares.slideshow 1.0;
-
-          Presentation
-          {
-              id: presentation
-
-              Timer {
-                  interval: 5000
-                  running: true
-                  repeat: true
-                  onTriggered: presentation.goToNextSlide()
-              }
-
-              Slide {
-                  Rectangle {
-                      anchors.fill: parent
-                      color: "#090712"
-                      Image {
-                          id: bg1
-                          source: "lumix-welcome.png"
-                          anchors.fill: parent
-                          fillMode: Image.PreserveAspectCrop
-                          opacity: 0.45
-                      }
-                      Text {
-                          anchors.centerIn: parent
-                          color: "#ffffff"
-                          font.pixelSize: 28
-                          font.bold: true
-                          text: "Welcome to Lumix OS 1.0\nInstalling Your Dark Prism System..."
-                          horizontalAlignment: Text.AlignHCenter
-                      }
-                  }
-              }
-
-              Slide {
-                  Rectangle {
-                      anchors.fill: parent
-                      color: "#090712"
-                      Text {
-                          anchors.centerIn: parent
-                          color: "#c084fc"
-                          font.pixelSize: 26
-                          font.bold: true
-                          text: "Lumix OS\n55+ Pre-installed Apps • Fast & Clean"
-                          horizontalAlignment: Text.AlignHCenter
-                      }
-                  }
-              }
-          }
+          cat <<'EOF' | sudo tee "$ROOTFS/etc/lsb-release" >/dev/null
+          DISTRIB_ID=LumixOS
+          DISTRIB_RELEASE=1.0
+          DISTRIB_CODENAME=prism
+          DISTRIB_DESCRIPTION="Lumix OS 1.0"
           EOF
 
-          # إعدادات Calamares الرئيسية
-          cat <<'EOF' > config/includes.chroot/etc/calamares/settings.conf
-          ---
-          modules-search: [ local ]
+          # تحديث نصوص المثبت في مراحله خصوصاً المراحل الأخيرة
+          for dir in "$ROOTFS/etc" "$ROOTFS/usr/share/calamares" "$ROOTFS/usr/share/xfce4"; do
+            if [ -d "$dir" ]; then
+              sudo find "$dir" -maxdepth 4 -type f \( -name "*.conf" -o -name "*.desc" -o -name "*.desktop" -o -name "*.xml" \) 2>/dev/null | while read -r f; do
+                sudo sed -i 's/Debian GNU\/Linux/Lumix OS/g' "$f" 2>/dev/null || true
+                sudo sed -i 's/Debian/Lumix OS/g' "$f" 2>/dev/null || true
+              done
+            fi
+          done
 
-          sequence:
-          - show:
-            - welcome
-            - locale
-            - keyboard
-            - partition
-            - users
-            - summary
-          - exec:
-            - partition
-            - mount
-            - unpackfs
-            - machineid
-            - fstab
-            - locale
-            - keyboard
-            - localecfg
-            - users
-            - displaymanager
-            - networkcfg
-            - hwclock
-            - grubcfg
-            - bootloader
-            - umount
-          - show:
-            - finished
+          # تغيير اسم وأيقونة موجه الأوامر (Terminal) إلى Lumix Terminal بشعار الهرم
+          for term_f in "$ROOTFS/usr/share/applications/"*terminal*.desktop; do
+            if [ -f "$term_f" ]; then
+              sudo sed -i 's/^Name=.*/Name=Lumix Terminal/' "$term_f"
+              sudo sed -i 's/^GenericName=.*/GenericName=Lumix Terminal/' "$term_f"
+              sudo sed -i 's|^Icon=.*|Icon=/usr/share/pixmaps/lumix/lumix-pyramid.png|' "$term_f"
+            fi
+          done
 
-          branding: lumix
-          prompt-install: true
-          dont-chroot: false
-          oem-setup: false
-          disable-cancel: false
-          disable-cancel-during-exec: false
-          EOF
+          # إنشاء نافذة البحث المتطور وعرض جميع التطبيقات عند الضغط على الأيقونة
+          sudo mkdir -p "$ROOTFS/usr/local/bin" "$ROOTFS/etc/skel/Desktop" "$ROOTFS/usr/share/applications"
+          sudo rm -rf "$ROOTFS/etc/skel/Desktop/"* 2>/dev/null || true
 
-          cp -r config/includes.chroot/etc/calamares/branding/lumix/* \
-                config/includes.chroot/usr/share/calamares/branding/lumix/
-
-          # أيقونة تثبيت النظام على سطح المكتب باسم Lumix OS Installer
-          cat <<'EOF' > config/includes.chroot/etc/skel/Desktop/Install-Lumix-OS.desktop
-          [Desktop Entry]
-          Version=1.0
-          Type=Application
-          Name=Install Lumix OS
-          GenericName=Lumix OS Installer
-          Comment=Install Lumix OS 1.0 to your hard drive
-          Exec=sudo -E calamares
-          Icon=/usr/share/pixmaps/lumix/lumix-logo.png
-          Terminal=false
-          Categories=System;
-          EOF
-          chmod +x config/includes.chroot/etc/skel/Desktop/Install-Lumix-OS.desktop
-
-      # ==============================================================================
-      # STEP 08: إنشاء أداة عرض جميع التطبيقات (Lumix-All-Apps) على سطح المكتب والقائمة
-      # ==============================================================================
-      - name: 08 - Create All-Applications Launcher on Desktop and Menu
-        run: |
-          set -e
-          echo "=================================================================="
-          echo " [STEP 08] Creating Lumix OS All-Applications Launcher"
-          echo "=================================================================="
-          cd ~/lumix-zorin-build
-          mkdir -p config/includes.chroot/usr/local/bin
-          mkdir -p config/includes.chroot/etc/skel/Desktop
-          mkdir -p config/includes.chroot/usr/share/applications
-
-          cat <<'EOF' > config/includes.chroot/usr/local/bin/lumix-all-apps
+          cat <<'EOF' | sudo tee "$ROOTFS/usr/local/bin/lumix-all-apps" >/dev/null
           #!/usr/bin/env python3
           import tkinter as tk
           from tkinter import ttk
-          import glob
-          import subprocess
+          import glob, subprocess
 
-          def load_apps():
-              results = []
-              for path in sorted(glob.glob("/usr/share/applications/*.desktop")):
-                  app_name = None
-                  exec_cmd = None
-                  hidden = False
-                  try:
-                      with open(path, "r", encoding="utf-8", errors="ignore") as f:
-                          for raw in f:
-                              line = raw.strip()
-                              if line.startswith("Name=") and not app_name:
-                                  app_name = line.split("=", 1)[1].strip()
-                              elif line.startswith("Exec=") and not exec_cmd:
-                                  cmd_parts = line.split("=", 1)[1].strip().split()
-                                  cleaned = [p for p in cmd_parts if not p.startswith("%")]
-                                  exec_cmd = " ".join(cleaned)
-                              elif line == "NoDisplay=true":
-                                  hidden = True
-                      if app_name and exec_cmd and not hidden:
-                          results.append((app_name, exec_cmd))
-                  except Exception:
-                      pass
-              dedup = {}
-              for n, c in results:
-                  if n not in dedup:
-                      dedup[n] = c
-              return sorted(dedup.items(), key=lambda x: x[0].lower())
+          entries = []
+          for p in sorted(glob.glob("/usr/share/applications/*.desktop")):
+              name, desc, cmd, hidden = None, "", None, False
+              try:
+                  with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                      for line in f:
+                          s = line.strip()
+                          if s.startswith("Name=") and not name:
+                              name = s.split("=", 1)[1].strip()
+                          elif s.startswith("Comment=") and not desc:
+                              desc = s.split("=", 1)[1].strip()
+                          elif s.startswith("Exec=") and not cmd:
+                              parts = [x for x in s.split("=", 1)[1].strip().split() if not x.startswith("%")]
+                              cmd = " ".join(parts)
+                          elif s == "NoDisplay=true":
+                              hidden = True
+                  if name and cmd and not hidden:
+                      entries.append((name, desc, cmd))
+              except Exception:
+                  pass
 
-          apps_list = load_apps()
-          root = tk.Tk()
-          root.title(f"Lumix OS - All Applications ({len(apps_list)})")
-          root.geometry("860x560")
-          root.configure(bg="#090712")
+          unique = sorted({n: (d, c) for n, d, c in entries}.items(), key=lambda x: x[0].lower())
 
-          top_bar = tk.Frame(root, bg="#110d24", padx=16, pady=12)
-          top_bar.pack(fill="x")
+          win = tk.Tk()
+          win.title(f"Lumix OS Search & All Applications ({len(unique)})")
+          win.geometry("880x560")
+          win.configure(bg="#05040a")
+
+          header = tk.Frame(win, bg="#0f0b1e", padx=16, pady=12)
+          header.pack(fill="x")
 
           tk.Label(
-              top_bar,
-              text=f"Lumix OS Applications ({len(apps_list)} Apps)",
-              bg="#110d24",
-              fg="#f8fafc",
-              font=("Sans", 13, "bold")
+              header, text="▲ LUMIX OS",
+              bg="#0f0b1e", fg="#c084fc", font=("Sans", 14, "bold")
           ).pack(side="left")
 
           search_var = tk.StringVar()
           search_entry = tk.Entry(
-              top_bar,
-              textvariable=search_var,
-              bg="#1d1738",
-              fg="#ffffff",
-              insertbackground="#ffffff",
-              relief="flat",
-              width=30
+              header, textvariable=search_var, bg="#1c1538", fg="#ffffff",
+              insertbackground="#38bdf8", font=("Sans", 11), relief="flat", width=34
           )
-          search_entry.pack(side="right", ipady=5, padx=6)
+          search_entry.pack(side="right", ipady=6, padx=6)
+          search_entry.focus_set()
 
-          container = tk.Frame(root, bg="#090712")
-          container.pack(fill="both", expand=True, padx=14, pady=10)
+          tk.Label(
+              header, text="بحث متطور:",
+              bg="#0f0b1e", fg="#94a3b8", font=("Sans", 11)
+          ).pack(side="right")
 
-          canvas = tk.Canvas(container, bg="#0d0a1a", highlightthickness=0)
-          scrollbar = ttk.Scrollbar(container, orient="vertical", command=canvas.yview)
-          grid_frame = tk.Frame(canvas, bg="#0d0a1a")
+          box = tk.Frame(win, bg="#05040a")
+          box.pack(fill="both", expand=True, padx=14, pady=10)
 
-          grid_frame.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
-          canvas.create_window((0, 0), window=grid_frame, anchor="nw")
-          canvas.configure(yscrollcommand=scrollbar.set)
-
+          canvas = tk.Canvas(box, bg="#0a0814", highlightthickness=0)
+          scroll = ttk.Scrollbar(box, orient="vertical", command=canvas.yview)
+          inner = tk.Frame(canvas, bg="#0a0814")
+          inner.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+          canvas.create_window((0, 0), window=inner, anchor="nw")
+          canvas.configure(yscrollcommand=scroll.set)
           canvas.pack(side="left", fill="both", expand=True)
-          scrollbar.pack(side="right", fill="y")
+          scroll.pack(side="right", fill="y")
 
-          def render_buttons(filter_text=""):
-              for w in grid_frame.winfo_children():
+          def render(query=""):
+              for w in inner.winfo_children():
                   w.destroy()
-              q = filter_text.strip().lower()
-              filtered = [(n, c) for (n, c) in apps_list if q in n.lower()]
-              for idx, (name, cmd) in enumerate(filtered):
-                  btn = tk.Button(
-                      grid_frame,
-                      text=name,
-                      width=26,
-                      height=2,
-                      bg="#1a1433",
-                      fg="#f1f5f9",
-                      activebackground="#7e22ce",
-                      activeforeground="#ffffff",
-                      relief="flat",
-                      cursor="hand2",
-                      command=lambda command=cmd: subprocess.Popen(command, shell=True)
-                  )
-                  btn.grid(row=idx // 3, column=idx % 3, padx=6, pady=6)
+              q = query.strip().lower()
+              filtered = [
+                  (n, d, c) for n, (d, c) in unique
+                  if q in n.lower() or q in d.lower() or q in c.lower()
+              ]
+              for i, (n, d, c) in enumerate(filtered):
+                  tk.Button(
+                      inner, text=n, width=27, height=2,
+                      bg="#17112b", fg="#f8fafc", activebackground="#7e22ce",
+                      activeforeground="#ffffff", relief="flat", cursor="hand2",
+                      command=lambda cmd=c: subprocess.Popen(cmd, shell=True)
+                  ).grid(row=i // 3, column=i % 3, padx=6, pady=6)
 
-          search_var.trace_add("write", lambda *args: render_buttons(search_var.get()))
-          render_buttons()
-          root.mainloop()
+          search_var.trace_add("write", lambda *args: render(search_var.get()))
+          render()
+          win.mainloop()
           EOF
-          chmod +x config/includes.chroot/usr/local/bin/lumix-all-apps
+          sudo chmod +x "$ROOTFS/usr/local/bin/lumix-all-apps"
 
-          cat <<'EOF' > config/includes.chroot/etc/skel/Desktop/Lumix-All-Apps.desktop
+          cat <<'EOF' | sudo tee "$ROOTFS/usr/share/applications/lumix-all-apps.desktop" >/dev/null
           [Desktop Entry]
           Version=1.0
           Type=Application
-          Name=All Applications (Lumix OS)
-          Comment=Open all installed applications in Lumix OS
+          Name=All Applications & Search
+          Comment=Search and open all Lumix OS applications
           Exec=/usr/local/bin/lumix-all-apps
-          Icon=/usr/share/pixmaps/lumix/lumix-logo.png
+          Icon=/usr/share/pixmaps/lumix/lumix-pyramid.png
           Terminal=false
-          Categories=System;Utility;
+          Categories=System;
           EOF
-          chmod +x config/includes.chroot/etc/skel/Desktop/Lumix-All-Apps.desktop
 
-          cp config/includes.chroot/etc/skel/Desktop/Lumix-All-Apps.desktop \
-             config/includes.chroot/usr/share/applications/lumix-all-apps.desktop
+          sudo cp "$ROOTFS/usr/share/applications/lumix-all-apps.desktop" "$ROOTFS/etc/skel/Desktop/All-Applications.desktop"
+          sudo chmod +x "$ROOTFS/etc/skel/Desktop/All-Applications.desktop"
 
-      # ==============================================================================
-      # STEP 09: تطبيق التعديلات داخل Chroot وحذف الخلفيات القديمة وتفعيل الثيم الداكن
-      # ==============================================================================
-      - name: 09 - Apply Chroot Customization Hook (Purge Old Assets & Set Dark Theme)
+      # ========================================================================
+      # 06. تثبيت 45+ تطبيقاً وتفعيل شريط المهام في الوسط بشعار الهرم وبحث متطور
+      # ========================================================================
+      - name: 06 - Install 45+ Apps and Configure Centered Dock with Pyramid & Search
         run: |
           set -e
-          echo "=================================================================="
-          echo " [STEP 09] Creating Comprehensive Chroot Customization Hook"
-          echo "=================================================================="
-          cd ~/lumix-zorin-build
-          mkdir -p config/hooks/live
+          echo "=== [06] Installing 45+ applications and setting centered dark panel ==="
+          ROOTFS=~/lumix-workspace/squashfs_root
 
-          cat <<'EOF' > config/hooks/live/99-lumix-ultimate-customize.hook.chroot
-          #!/bin/bash
+          sudo mount --bind /dev "$ROOTFS/dev"
+          sudo mount --bind /proc "$ROOTFS/proc"
+          sudo mount --bind /sys "$ROOTFS/sys"
+
+          cat <<'CHROOT_EOF' | sudo chroot "$ROOTFS" /bin/bash
           set -e
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -y
 
-          echo "1. Installing Zorin OS themes & icons if available..."
-          apt-get update || true
-          apt-get install -y zorin-icon-themes zorin-desktop-themes 2>/dev/null || true
+          apt-get install -y --no-install-recommends \
+            xfce4-whiskermenu-plugin \
+            firefox-esr \
+            vlc \
+            audacious \
+            gimp \
+            inkscape \
+            libreoffice-writer \
+            libreoffice-calc \
+            libreoffice-impress \
+            evince \
+            file-roller \
+            galculator \
+            gparted \
+            htop \
+            neofetch \
+            curl \
+            wget \
+            git \
+            python3 \
+            python3-tk \
+            python3-pil \
+            nodejs \
+            npm \
+            default-jre \
+            p7zip-full \
+            unzip \
+            zip \
+            transmission-gtk \
+            remmina \
+            synaptic \
+            gnome-system-monitor \
+            baobab \
+            zenity \
+            yad \
+            jq \
+            tree \
+            nano \
+            vim \
+            tmux \
+            xfce4-screenshooter \
+            xfce4-taskmanager \
+            xfce4-power-manager \
+            xfce4-pulseaudio-plugin \
+            ristretto \
+            mousepad \
+            arc-theme \
+            papirus-icon-theme \
+            plymouth \
+            plymouth-themes
 
-          echo "2. Removing all default stock wallpapers and replacing with Lumix OS..."
-          rm -rf /usr/share/backgrounds/xfce/* \
-                 /usr/share/backgrounds/*.jpg \
-                 /usr/share/backgrounds/*.png \
-                 /usr/share/backgrounds/warty* \
-                 /usr/share/backgrounds/jammy* 2>/dev/null || true
-          mkdir -p /usr/share/backgrounds/xfce
-          cp /usr/share/backgrounds/lumix/lumix-wallpaper.png /usr/share/backgrounds/xfce/lumix-wallpaper.png
-
-          echo "3. Removing default Calamares branding and keeping Lumix OS Installer only..."
-          rm -rf /etc/calamares/branding/default /usr/share/calamares/branding/default 2>/dev/null || true
-          if [ -f /usr/share/applications/calamares.desktop ]; then
-            sed -i 's/^Name=.*/Name=Install Lumix OS/' /usr/share/applications/calamares.desktop
-            sed -i 's|^Icon=.*|Icon=/usr/share/pixmaps/lumix/lumix-logo.png|' /usr/share/applications/calamares.desktop
-          fi
-
-          echo "4. Activating LumixOS Plymouth Boot Splash..."
           plymouth-set-default-theme -R lumix || true
+          update-initramfs -u || true
 
-          echo "5. Configuring Dark Desktop, Window Manager & Dock Panel for /etc/skel..."
           mkdir -p /etc/skel/.config/xfce4/xfconf/xfce-perchannel-xml
           mkdir -p /etc/skel/.config/xfce4/panel
 
@@ -766,19 +454,6 @@ jobs:
               <property name="ThemeName" type="string" value="Arc-Dark"/>
               <property name="IconThemeName" type="string" value="Papirus-Dark"/>
             </property>
-            <property name="Gtk" type="empty">
-              <property name="CursorThemeName" type="string" value="DMZ-Black"/>
-            </property>
-          </channel>
-          XML
-
-          cat <<'XML' > /etc/skel/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml
-          <?xml version="1.0" encoding="UTF-8"?>
-          <channel name="xfwm4" version="1.0">
-            <property name="general" type="empty">
-              <property name="theme" type="string" value="Arc-Dark"/>
-              <property name="button_layout" type="string" value="O|HMC"/>
-            </property>
           </channel>
           XML
 
@@ -789,15 +464,17 @@ jobs:
             <property name="panels" type="array">
               <value type="int" value="1"/>
               <property name="panel-1" type="empty">
-                <property name="position" type="string" value="p=8;x=0;y=0"/>
-                <property name="length" type="uint" value="90"/>
-                <property name="size" type="uint" value="44"/>
+                <property name="position" type="string" value="p=8;x=500;y=0"/>
+                <property name="position-locked" type="bool" value="true"/>
+                <property name="length" type="uint" value="55"/>
+                <property name="length-adjust" type="bool" value="true"/>
+                <property name="size" type="uint" value="46"/>
                 <property name="background-style" type="uint" value="1"/>
                 <property name="background-rgba" type="array">
                   <value type="double" value="0.05"/>
                   <value type="double" value="0.04"/>
-                  <value type="double" value="0.10"/>
-                  <value type="double" value="0.88"/>
+                  <value type="double" value="0.11"/>
+                  <value type="double" value="0.90"/>
                 </property>
                 <property name="plugin-ids" type="array">
                   <value type="int" value="1"/>
@@ -810,8 +487,12 @@ jobs:
             </property>
             <property name="plugins" type="empty">
               <property name="plugin-1" type="string" value="whiskermenu"/>
-              <property name="plugin-2" type="string" value="tasklist"/>
-              <property name="plugin-3" type="string" value="separator"/>
+              <property name="plugin-2" type="string" value="launcher">
+                <property name="items" type="array">
+                  <value type="string" value="lumix-all-apps.desktop"/>
+                </property>
+              </property>
+              <property name="plugin-3" type="string" value="tasklist"/>
               <property name="plugin-4" type="string" value="systray"/>
               <property name="plugin-5" type="string" value="clock"/>
             </property>
@@ -820,59 +501,83 @@ jobs:
 
           cat <<'RC' > /etc/skel/.config/xfce4/panel/whiskermenu-1.rc
           button-title=Lumix OS
-          button-icon=/usr/share/pixmaps/lumix/lumix-logo.png
-          show-button-title=true
+          button-icon=/usr/share/pixmaps/lumix/lumix-pyramid.png
+          show-button-title=false
           show-button-icon=true
+          show-command-search=true
+          search-actions=5
           launcher-show-name=true
           launcher-show-description=true
           item-icon-size=2
           category-icon-size=1
           RC
 
-          echo "6. Configuring Dark LightDM Login Screen..."
-          mkdir -p /etc/lightdm
-          cat <<'CONF' > /etc/lightdm/lightdm-gtk-greeter.conf
-          [greeter]
-          theme-name=Arc-Dark
-          icon-theme-name=Papirus-Dark
-          background=/usr/share/backgrounds/lumix/lumix-login.png
-          default-user-image=/usr/share/pixmaps/lumix/lumix-logo.png
-          CONF
+          apt-get clean
+          CHROOT_EOF
 
-          echo "7. Updating initramfs to embed LumixOS Plymouth splash..."
-          update-initramfs -u || true
+          sudo umount -lf "$ROOTFS/dev" "$ROOTFS/proc" "$ROOTFS/sys" 2>/dev/null || true
 
-          APP_TOTAL=$(ls -1 /usr/share/applications/*.desktop 2>/dev/null | wc -l)
-          echo "=== Lumix OS Customization Complete! Total Apps: ${APP_TOTAL} ==="
-          EOF
-          chmod +x config/hooks/live/99-lumix-ultimate-customize.hook.chroot
-
-      # ==============================================================================
-      # STEP 10: بناء ملف الأيزو النهائي Lumix-OS-1.0-amd64.iso
-      # ==============================================================================
-      - name: 10 - Compile Final Lumix OS ISO Image
+      # ========================================================================
+      # 07. تحديث ملف initrd وقوائم الإقلاع وإعادة ضغط SquashFS وحزم ISO النهائي
+      # ========================================================================
+      - name: 07 - Update Initrd & Boot Menus, Repack SquashFS and Build ISO
         run: |
           set -e
-          echo "=================================================================="
-          echo " [STEP 10] Compiling Final Lumix OS ISO Image"
-          echo "=================================================================="
-          cd ~/lumix-zorin-build
-          sudo lb build
+          echo "=== [07] Updating boot assets, repacking SquashFS, and building ISO ==="
+          ISO_DIR=~/lumix-workspace/iso_edit
+          ROOTFS=~/lumix-workspace/squashfs_root
 
-          ISO_FILE=$(ls ~/lumix-zorin-build/*.iso | head -n 1)
-          if [ -z "$ISO_FILE" ]; then
-            echo "ERROR: ISO file was not generated!"
-            exit 1
+          NEW_INITRD=$(ls "$ROOTFS/boot/initrd.img-"* 2>/dev/null | head -n 1)
+          OLD_INITRD=$(find "$ISO_DIR/live" -name "initrd*" 2>/dev/null | head -n 1)
+          if [ -n "$NEW_INITRD" ] && [ -n "$OLD_INITRD" ]; then
+            sudo cp "$NEW_INITRD" "$OLD_INITRD"
           fi
-          mv "$ISO_FILE" ~/lumix-zorin-build/Lumix-OS-1.0-amd64.iso
-          ls -lh ~/lumix-zorin-build/Lumix-OS-1.0-amd64.iso
 
-      # ==============================================================================
-      # STEP 11: رفع ملف الأيزو النهائي إلى السحابة للتحميل
-      # ==============================================================================
-      - name: 11 - Upload Lumix OS ISO to GitHub Artifacts
+          find "$ISO_DIR" -maxdepth 4 -type f \( -name "*.cfg" -o -name "*.txt" \) 2>/dev/null | while read -r cfg; do
+            sudo sed -i 's/Debian GNU\/Linux/Lumix OS/g' "$cfg" || true
+            sudo sed -i 's/Debian Live/Lumix OS/g' "$cfg" || true
+            sudo sed -i 's/Debian/Lumix OS/g' "$cfg" || true
+          done
+
+          OLD_SQUASH=$(find "$ISO_DIR" -name "*.squashfs" | head -n 1)
+          sudo rm -f "$OLD_SQUASH"
+          sudo mksquashfs "$ROOTFS" "$OLD_SQUASH" -comp xz -b 1048576 -noappend
+
+          if [ -f "$ISO_DIR/md5sum.txt" ]; then
+            (cd "$ISO_DIR" && find . -type f ! -name "md5sum.txt" -exec md5sum {} + | sudo tee md5sum.txt >/dev/null)
+          fi
+
+          cd "$ISO_DIR"
+          if [ -f "isolinux/isolinux.bin" ]; then
+            sudo xorriso -as mkisofs \
+              -r -J -joliet-long -l -cache-inodes \
+              -iso-level 3 \
+              -V "LUMIX_OS_1_0" \
+              -b isolinux/isolinux.bin \
+              -c isolinux/boot.cat \
+              -no-emul-boot -boot-load-size 4 -boot-info-table \
+              -eltorito-alt-boot \
+              -e boot/grub/efi.img \
+              -no-emul-boot \
+              -isohybrid-gpt-basdat \
+              -o ~/lumix-workspace/Lumix-OS-1.0-Complete.iso \
+              .
+          else
+            sudo xorriso -as mkisofs \
+              -r -J -joliet-long -l \
+              -V "LUMIX_OS_1_0" \
+              -o ~/lumix-workspace/Lumix-OS-1.0-Complete.iso \
+              .
+          fi
+
+          ls -lh ~/lumix-workspace/Lumix-OS-1.0-Complete.iso
+
+      # ========================================================================
+      # 08. رفع ملف الأيزو النهائي للتحميل من GitHub Actions
+      # ========================================================================
+      - name: 08 - Upload Lumix-OS-1.0-Complete.iso Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Lumix-OS-1.0-amd64.iso
-          path: ~/lumix-zorin-build/Lumix-OS-1.0-amd64.iso
+          name: Lumix-OS-1.0-Complete.iso
+          path: ~/lumix-workspace/Lumix-OS-1.0-Complete.iso
           retention-days: 7
