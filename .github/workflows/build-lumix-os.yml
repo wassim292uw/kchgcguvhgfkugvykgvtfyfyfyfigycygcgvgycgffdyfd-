@@ -34,7 +34,7 @@ jobs:
             file
 
       # ========================================================================
-      # 02. تحميل Zorin OS 18 ISO وفك ضغطه واكتشاف ملف النظام المضغوط بدقة
+      # 02. تحميل Zorin OS 18 ISO وفك ضغطه واكتشاف ملف النظام المضغوط أياً كان اسمه
       # ========================================================================
       - name: 02 - Download Zorin OS 18 ISO, Unpack and Locate Root Image
         run: |
@@ -72,20 +72,17 @@ jobs:
           ls -lh ~/lumix-zorin-work/zorin-base.iso
           7z x ~/lumix-zorin-work/zorin-base.iso -o~/lumix-zorin-work/iso_edit -y
 
-          echo "=== Inspecting extracted ISO structure ==="
-          ls -la ~/lumix-zorin-work/iso_edit
-          if [ -d ~/lumix-zorin-work/iso_edit/casper ]; then
-            ls -lh ~/lumix-zorin-work/iso_edit/casper
-          fi
+          echo "=== Listing largest files inside extracted ISO ==="
+          find ~/lumix-zorin-work/iso_edit -type f -printf "%s %p\n" | sort -rn | head -n 20
 
-          # البحث عن ملف squashfs أو أي ملف يقبله unsquashfs داخل المجلد المفكوك
           ROOT_IMG=""
-          for candidate in $(find ~/lumix-zorin-work/iso_edit -type f \( -name "*.squashfs" -o -name "*.img" \) | sort); do
-            if sudo unsquashfs -s "$candidate" >/dev/null 2>&1; then
-              ROOT_IMG="$candidate"
+          while IFS= read -r line; do
+            f_path=$(echo "$line" | cut -d' ' -f2-)
+            if sudo unsquashfs -s "$f_path" >/dev/null 2>&1; then
+              ROOT_IMG="$f_path"
               break
             fi
-          done
+          done < <(find ~/lumix-zorin-work/iso_edit -type f -size +100M -printf "%s %p\n" | sort -rn)
 
           if [ -z "$ROOT_IMG" ]; then
             echo "ERROR: Could not locate a squashfs image inside extracted ISO!"
@@ -106,7 +103,6 @@ jobs:
           ASSETS=~/lumix-zorin-work/assets
           ROOTFS=~/lumix-zorin-work/squashfs_root
 
-          # 1. شعار الهرم الشفاف (لشريط المهام، القائمة، الإعدادات، وموجه الأوامر)
           convert -size 256x256 xc:none \
             -fill none -stroke "#38bdf8" -strokewidth 10 \
             -draw "polygon 128,20 20,218 236,218" \
@@ -116,7 +112,6 @@ jobs:
             -draw "polygon 128,66 74,166 182,166" \
             "$ASSETS/lumix-pyramid-icon.png"
 
-          # 2. شاشة الإقلاع السوداء (الهرم في الأعلى + اسم LumixOS تحته + دائرة تدور بالأسفل)
           convert -size 640x520 xc:"#000000" \
             -fill none -stroke "#38bdf8" -strokewidth 8 \
             -draw "polygon 320,30 175,275 465,275" \
@@ -128,7 +123,6 @@ jobs:
             -fill "#94a3b8" -pointsize 24 -annotate +0+142 "Welcome" \
             "$ASSETS/lumix-boot-black.png"
 
-          # 3. خلفية سطح المكتب الرئيسية (الهرم المضيء على خلفية داكنة/سوداء)
           convert -size 1920x1080 xc:"#040308" \
             -fill none -stroke "#38bdf8" -strokewidth 6 \
             -draw "polygon 960,140 550,795 1370,795" \
@@ -140,7 +134,6 @@ jobs:
             -fill "#c084fc" -pointsize 26 -annotate +0+378 "Dark Prism Edition" \
             "$ASSETS/lumix-wallpaper.png"
 
-          # 4. صور مراحل المثبت (وخصوصاً المرحلة الأخيرة عند نسخ الملفات وتحميل النظام)
           convert "$ASSETS/lumix-wallpaper.png" \
             -gravity north -fill "#ffffff" -pointsize 44 -annotate +0+45 "Lumix OS Installer - Installing System" \
             -gravity south -fill "#38bdf8" -pointsize 32 -annotate +0+45 "Copying Lumix OS Files & Loading System..." \
@@ -231,7 +224,6 @@ jobs:
           ROOTFS=~/lumix-zorin-work/squashfs_root
           ASSETS=~/lumix-zorin-work/assets
 
-          # مسح الخلفيات القديمة واستبدالها بخلفية الهرم
           sudo rm -rf "$ROOTFS/usr/share/backgrounds/"*.jpg \
                       "$ROOTFS/usr/share/backgrounds/"*.png \
                       "$ROOTFS/usr/share/backgrounds/zorin"* \
@@ -242,7 +234,6 @@ jobs:
             sudo cp "$ASSETS/lumix-wallpaper.png" "$bg" 2>/dev/null || true
           done
 
-          # استبدال شعارات النظام في الإعدادات و pixmaps و icons بشعار الهرم
           for logo_target in \
             "$ROOTFS/usr/share/pixmaps/zorin-logo.png" \
             "$ROOTFS/usr/share/pixmaps/ubuntu-logo.png" \
@@ -256,7 +247,6 @@ jobs:
             sudo cp "$ASSETS/lumix-pyramid-icon.png" "$icon_f" 2>/dev/null || true
           done
 
-          # تحديث ملفات هوية النظام
           echo "lumix-os" | sudo tee "$ROOTFS/etc/hostname" >/dev/null
           cat <<'EOF' | sudo tee "$ROOTFS/etc/os-release" >/dev/null
           PRETTY_NAME="Lumix OS 1.0"
@@ -275,7 +265,6 @@ jobs:
           DISTRIB_DESCRIPTION="Lumix OS 1.0"
           EOF
 
-          # تحديث شرائح المثبت ونصوصه بما فيها المراحل الأخيرة
           if [ -d "$ROOTFS/usr/share/ubiquity-slideshow" ]; then
             sudo find "$ROOTFS/usr/share/ubiquity-slideshow" -type f \( -name "*.png" -o -name "*.jpg" \) 2>/dev/null | while read -r slide_img; do
               sudo cp "$ASSETS/installer-stage-final.png" "$slide_img" 2>/dev/null || true
@@ -297,7 +286,6 @@ jobs:
             fi
           done
 
-          # تغيير اسم موجه الأوامر وأيقونته إلى Lumix Terminal بشعار الهرم
           for term_f in "$ROOTFS/usr/share/applications/"*terminal*.desktop; do
             if [ -f "$term_f" ]; then
               sudo sed -i 's/^Name=.*/Name=Lumix Terminal/' "$term_f"
