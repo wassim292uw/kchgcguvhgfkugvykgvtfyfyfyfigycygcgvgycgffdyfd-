@@ -1,45 +1,138 @@
-name: Build Lumix OS ISO linux Full ISO
+name: Build Lumix OS Mega ISO
 
 on:
   workflow_dispatch:
 
 jobs:
-  build-lumix:
+  build-lumix-os:
     runs-on: ubuntu-latest
     timeout-minutes: 120
-    steps:
-      - name: 1. تثبيت أدوات البناء ومفاتيح Debian الرسمية
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y live-build debootstrap squashfs-tools xorriso imagemagick debian-archive-keyring
 
-      - name: 2. تهيئة قاعدة Debian Bookworm النظيفة بوضع Debian الصحيح
+    steps:
+      - name: 01 - Prepare Host Environment and Build Tools
         run: |
-          rm -rf ~/lumix-os-build
-          mkdir -p ~/lumix-os-build && cd ~/lumix-os-build
+          set -e
+          echo "=== [STEP 01] Updating host packages and installing live-build stack ==="
+          export DEBIAN_FRONTEND=noninteractive
+          sudo apt-get update -y
+          sudo apt-get install -y \
+            live-build \
+            debootstrap \
+            squashfs-tools \
+            xorriso \
+            imagemagick \
+            debian-archive-keyring \
+            ca-certificates \
+            curl \
+            wget \
+            git \
+            rsync
+
+      - name: 02 - Clean Previous Workspace and Initialize Debian Bookworm Base
+        run: |
+          set -e
+          echo "=== [STEP 02] Resetting workspace and configuring Debian Bookworm mirrors ==="
+          sudo rm -rf ~/lumix-os-build
+          mkdir -p ~/lumix-os-build
+          cd ~/lumix-os-build
+
           lb config \
             --mode debian \
             --distribution bookworm \
+            --parent-distribution bookworm \
+            --parent-debian-installer-distribution bookworm \
             --architecture amd64 \
             --archive-areas "main contrib non-free non-free-firmware" \
+            --parent-archive-areas "main contrib non-free non-free-firmware" \
             --debian-installer none \
             --binary-images iso-hybrid \
             --mirror-bootstrap "http://deb.debian.org/debian" \
             --mirror-chroot "http://deb.debian.org/debian" \
-            --mirror-chroot-security "http://security.debian.org/debian-security" \
+            --mirror-chroot-security "http://deb.debian.org/debian-security" \
             --mirror-binary "http://deb.debian.org/debian" \
-            --mirror-binary-security "http://security.debian.org/debian-security" \
+            --mirror-binary-security "http://deb.debian.org/debian-security" \
             --keyring-packages "debian-archive-keyring" \
+            --apt-indices true \
+            --apt-recommends true \
+            --apt-secure true \
             --bootappend-live "boot=live components quiet splash" \
             --iso-application "Lumix OS" \
             --iso-publisher "Lumix OS Project" \
             --iso-volume "Lumix-OS-1.0"
 
-      - name: 3. تثبيت سطح المكتب وأكثر من 45 تطبيقاً متنوعاً
+      - name: 03 - Enforce Clean Debian Bookworm APT Sources Inside Chroot
         run: |
+          set -e
+          echo "=== [STEP 03] Writing valid Bookworm / Bookworm-Security APT sources ==="
+          cd ~/lumix-os-build
+          mkdir -p config/apt
+          cat <<'EOF' > config/apt/apt.conf
+          APT::Get::AllowUnauthenticated "false";
+          Acquire::Retries "5";
+          Acquire::http::Timeout "30";
+          EOF
+
+          mkdir -p config/includes.chroot/etc/apt
+          cat <<'EOF' > config/includes.chroot/etc/apt/sources.list
+          deb http://deb.debian.org/debian bookworm main contrib non-free non-free-firmware
+          deb http://deb.debian.org/debian bookworm-updates main contrib non-free non-free-firmware
+          deb http://security.debian.org/debian-security bookworm-security main contrib non-free non-free-firmware
+          EOF
+
+      - name: 04 - Configure System Identity, Hostname, OS Release and Boot Banner
+        run: |
+          set -e
+          echo "=== [STEP 04] Branding system identity as Lumix OS ==="
+          cd ~/lumix-os-build
+          mkdir -p config/includes.chroot/etc
+          mkdir -p config/includes.chroot/etc/motd.d
+
+          echo "lumix-os" > config/includes.chroot/etc/hostname
+
+          cat <<'EOF' > config/includes.chroot/etc/hosts
+          127.0.0.1 localhost
+          127.0.1.1 lumix-os
+          ::1 localhost ip6-localhost ip6-loopback
+          ff02::1 ip6-allnodes
+          ff02::2 ip6-allrouters
+          EOF
+
+          cat <<'EOF' > config/includes.chroot/etc/os-release
+          PRETTY_NAME="Lumix OS 1.0 (Prism Dark)"
+          NAME="Lumix OS"
+          VERSION_ID="1.0"
+          VERSION="1.0 (Lumix OS)"
+          VERSION_CODENAME=bookworm
+          ID=lumixos
+          ID_LIKE=debian
+          HOME_URL="https://github.com/"
+          SUPPORT_URL="https://github.com/"
+          BUG_REPORT_URL="https://github.com/"
+          EOF
+
+          cat <<'EOF' > config/includes.chroot/etc/issue
+          Lumix OS 1.0 \n \l
+
+          EOF
+
+          cat <<'EOF' > config/includes.chroot/etc/issue.net
+          Lumix OS 1.0
+          EOF
+
+          cat <<'EOF' > config/includes.chroot/etc/motd.d/01-lumixos.motd
+          ============================================================
+            Welcome to Lumix OS 1.0 - Dark Prism Edition
+          ============================================================
+          EOF
+
+      - name: 05 - Add 50+ Desktop, Media, Office, Dev and System Packages
+        run: |
+          set -e
+          echo "=== [STEP 05] Writing full package list (50+ apps + dark themes + desktop) ==="
           cd ~/lumix-os-build
           mkdir -p config/package-lists
-          cat <<'EOF' > config/package-lists/lumix.list.chroot
+
+          cat <<'EOF' > config/package-lists/lumix-desktop.list.chroot
           xfce4
           xfce4-goodies
           xfce4-whiskermenu-plugin
@@ -48,6 +141,7 @@ jobs:
           xfce4-screenshooter
           xfce4-taskmanager
           xfce4-terminal
+          xfce4-notifyd
           lightdm
           lightdm-gtk-greeter
           plymouth
@@ -56,11 +150,19 @@ jobs:
           network-manager-gnome
           arc-theme
           papirus-icon-theme
+          dmz-cursor-theme
           fonts-noto-core
+          fonts-noto-extra
           fonts-noto-color-emoji
+          dbus-x11
+          policykit-1-gnome
+          EOF
+
+          cat <<'EOF' > config/package-lists/lumix-apps.list.chroot
           firefox-esr
           thunar
           thunar-archive-plugin
+          thunar-media-tags-plugin
           mousepad
           ristretto
           vlc
@@ -75,70 +177,75 @@ jobs:
           galculator
           gparted
           htop
+          btop
           neofetch
+          fastfetch
           curl
           wget
           git
           python3
           python3-pip
           python3-tk
+          python3-pil
           nodejs
+          npm
           default-jre
           p7zip-full
           unzip
           zip
+          tar
           transmission-gtk
           remmina
           synaptic
           gnome-system-monitor
           baobab
           zenity
+          yad
+          jq
+          tree
+          nano
+          vim
+          tmux
           EOF
 
-      - name: 4. ضبط هوية النظام باسم Lumix OS
+      - name: 06 - Generate Custom Lumix OS Wallpaper, Plymouth Theme and Boot Assets
         run: |
-          cd ~/lumix-os-build
-          mkdir -p config/includes.chroot/etc
-          echo "lumix-os" > config/includes.chroot/etc/hostname
-          cat <<'EOF' > config/includes.chroot/etc/os-release
-          PRETTY_NAME="Lumix OS 1.0"
-          NAME="Lumix OS"
-          VERSION_ID="1.0"
-          VERSION="1.0 (Lumix)"
-          ID=lumixos
-          ID_LIKE=debian
-          EOF
-
-      - name: 5. إنشاء خلفية الهرم المضيء وشعار الإقلاع وأيقونة عرض جميع التطبيقات
-        run: |
+          set -e
+          echo "=== [STEP 06] Generating Lumix OS wallpaper and Plymouth boot splash ==="
           cd ~/lumix-os-build
           mkdir -p config/includes.chroot/usr/share/backgrounds/lumix
           mkdir -p config/includes.chroot/usr/share/plymouth/themes/lumix
-          mkdir -p config/includes.chroot/usr/local/bin
-          mkdir -p config/includes.chroot/etc/skel/Desktop
+          mkdir -p config/includes.chroot/usr/share/pixmaps/lumix
 
-          convert -size 1920x1080 xc:"#06050c" \
+          # خلفية داكنة بطابع الهرم الهندسي والألوان البنفسجية والزرقاء
+          convert -size 1920x1080 xc:"#05040a" \
             -fill none -stroke "#38bdf8" -strokewidth 5 \
-            -draw "polygon 960,180 620,760 1300,760" \
+            -draw "polygon 960,160 590,770 1330,770" \
             -fill none -stroke "#a855f7" -strokewidth 4 \
-            -draw "line 960,180 960,760 line 620,760 1130,470 line 1300,760 790,470" \
-            -gravity center -fill "#e2e8f0" -pointsize 64 -annotate +0+295 "LUMIX OS" \
-            -fill "#c084fc" -pointsize 24 -annotate +0+345 "Activities • Dark Edition" \
+            -draw "line 960,160 960,770 line 590,770 1145,465 line 1330,770 775,465" \
+            -fill none -stroke "#c084fc" -strokewidth 2 \
+            -draw "polygon 960,290 775,610 1145,610" \
+            -gravity center -fill "#f8fafc" -pointsize 68 -annotate +0+305 "LUMIX OS" \
+            -fill "#c084fc" -pointsize 26 -annotate +0+355 "Activities • Dark Prism Edition" \
             config/includes.chroot/usr/share/backgrounds/lumix/lumix-wallpaper.png
 
+          cp config/includes.chroot/usr/share/backgrounds/lumix/lumix-wallpaper.png \
+             config/includes.chroot/usr/share/pixmaps/lumix/lumix-wallpaper.png
+
+          # شعار شاشة الإقلاع
           convert -size 512x512 xc:"#000000" \
             -fill none -stroke "#38bdf8" -strokewidth 6 \
-            -draw "polygon 256,60 80,360 432,360" \
+            -draw "polygon 256,55 75,355 437,355" \
             -fill none -stroke "#a855f7" -strokewidth 4 \
-            -draw "line 256,60 256,360" \
-            -gravity center -fill "#ffffff" -pointsize 48 -annotate +0+145 "LumixOS" \
-            -fill "#94a3b8" -pointsize 22 -annotate +0+185 "Welcome" \
+            -draw "line 256,55 256,355" \
+            -gravity center -fill "#ffffff" -pointsize 48 -annotate +0+140 "LumixOS" \
+            -fill "#94a3b8" -pointsize 22 -annotate +0+180 "Welcome" \
             config/includes.chroot/usr/share/plymouth/themes/lumix/logo.png
 
           cat <<'EOF' > config/includes.chroot/usr/share/plymouth/themes/lumix/lumix.plymouth
           [Plymouth Theme]
           Name=LumixOS Boot Theme
-          Description=LumixOS Welcome Boot Splash
+          Description=Custom boot splash with LumixOS logo and spinner
           ModuleName=script
 
           [script]
@@ -149,134 +256,196 @@ jobs:
           cat <<'EOF' > config/includes.chroot/usr/share/plymouth/themes/lumix/lumix.script
           Window.SetBackgroundTopColor(0.0, 0.0, 0.0);
           Window.SetBackgroundBottomColor(0.0, 0.0, 0.0);
-          logo = Image("logo.png");
-          sprite = Sprite(logo);
-          sprite.SetX(Window.GetWidth() / 2 - logo.GetWidth() / 2);
-          sprite.SetY(Window.GetHeight() / 2 - logo.GetHeight() / 2);
 
-          spinner_radius = 22;
+          logo_img = Image("logo.png");
+          logo_sprite = Sprite(logo_img);
+          logo_sprite.SetX(Window.GetWidth() / 2 - logo_img.GetWidth() / 2);
+          logo_sprite.SetY(Window.GetHeight() / 2 - logo_img.GetHeight() / 2 - 20);
+
           dot_count = 12;
+          radius = 22;
           angle = 0;
+          dots = [];
 
           fun refresh_callback () {
-            angle += 0.12;
+            angle += 0.14;
             cx = Window.GetWidth() / 2;
             cy = Window.GetHeight() / 2 + 215;
             for (i = 0; i < dot_count; i++) {
               a = angle + (i * 2 * 3.14159 / dot_count);
-              x = cx + Math.Cos(a) * spinner_radius;
-              y = cy + Math.Sin(a) * spinner_radius;
+              x = cx + Math.Cos(a) * radius;
+              y = cy + Math.Sin(a) * radius;
               if (!dots[i]) {
                 dots[i] = Sprite(Image.Text("•", 0.75, 0.5, 1.0));
               }
               dots[i].SetPosition(x, y, 10);
             }
           }
+
           Plymouth.SetRefreshFunction(refresh_callback);
           EOF
+
+      - name: 07 - Create All-Applications Launcher on Desktop and Menu
+        run: |
+          set -e
+          echo "=== [STEP 07] Creating All-Applications launcher for Lumix OS ==="
+          cd ~/lumix-os-build
+          mkdir -p config/includes.chroot/usr/local/bin
+          mkdir -p config/includes.chroot/etc/skel/Desktop
+          mkdir -p config/includes.chroot/usr/share/applications
 
           cat <<'EOF' > config/includes.chroot/usr/local/bin/lumix-all-apps
           #!/usr/bin/env python3
           import tkinter as tk
           from tkinter import ttk
-          import glob, subprocess
+          import glob
+          import subprocess
 
-          apps = []
-          for path in sorted(glob.glob("/usr/share/applications/*.desktop")):
-              name = None
-              exec_cmd = None
-              no_display = False
-              try:
-                  with open(path, "r", encoding="utf-8", errors="ignore") as f:
-                      for line in f:
-                          line = line.strip()
-                          if line.startswith("Name=") and not name:
-                              name = line.split("=", 1)[1]
-                          elif line.startswith("Exec=") and not exec_cmd:
-                              cmd = line.split("=", 1)[1]
-                              exec_cmd = " ".join([p for p in cmd.split() if not p.startswith("%")])
-                          elif line == "NoDisplay=true":
-                              no_display = True
-                  if name and exec_cmd and not no_display:
-                      apps.append((name, exec_cmd))
-              except Exception:
-                  pass
+          def load_apps():
+              results = []
+              for path in sorted(glob.glob("/usr/share/applications/*.desktop")):
+                  app_name = None
+                  exec_cmd = None
+                  hidden = False
+                  try:
+                      with open(path, "r", encoding="utf-8", errors="ignore") as f:
+                          for raw in f:
+                              line = raw.strip()
+                              if line.startswith("Name=") and not app_name:
+                                  app_name = line.split("=", 1)[1].strip()
+                              elif line.startswith("Exec=") and not exec_cmd:
+                                  cmd_parts = line.split("=", 1)[1].strip().split()
+                                  cleaned = [p for p in cmd_parts if not p.startswith("%")]
+                                  exec_cmd = " ".join(cleaned)
+                              elif line == "NoDisplay=true":
+                                  hidden = True
+                      if app_name and exec_cmd and not hidden:
+                          results.append((app_name, exec_cmd))
+                  except Exception:
+                      pass
 
-          seen = set()
-          unique_apps = []
-          for n, c in apps:
-              if n not in seen:
-                  seen.add(n)
-                  unique_apps.append((n, c))
+              dedup = {}
+              for n, c in results:
+                  if n not in dedup:
+                      dedup[n] = c
+              return sorted(dedup.items(), key=lambda x: x[0].lower())
+
+          apps_list = load_apps()
 
           root = tk.Tk()
-          root.title(f"Lumix OS - All Applications ({len(unique_apps)})")
-          root.geometry("760x520")
-          root.configure(bg="#0c0918")
+          root.title(f"Lumix OS - All Applications ({len(apps_list)})")
+          root.geometry("820x540")
+          root.configure(bg="#090712")
 
-          header = tk.Label(
-              root,
-              text=f"جميع تطبيقات نظام Lumix OS ({len(unique_apps)} تطبيق)",
-              bg="#0c0918", fg="#e2e8f0", font=("Sans", 14, "bold"), pady=12
+          top_bar = tk.Frame(root, bg="#110d24", padx=14, pady=10)
+          top_bar.pack(fill="x")
+
+          title_lbl = tk.Label(
+              top_bar,
+              text=f"جميع تطبيقات نظام Lumix OS ({len(apps_list)} تطبيق)",
+              bg="#110d24",
+              fg="#f8fafc",
+              font=("Sans", 13, "bold")
           )
-          header.pack()
+          title_lbl.pack(side="left")
 
-          frame = tk.Frame(root, bg="#0c0918")
-          frame.pack(fill="both", expand=True, padx=16, pady=8)
+          search_var = tk.StringVar()
+          search_entry = tk.Entry(
+              top_bar,
+              textvariable=search_var,
+              bg="#1d1738",
+              fg="#ffffff",
+              insertbackground="#ffffff",
+              relief="flat",
+              width=28
+          )
+          search_entry.pack(side="right", ipady=4, padx=6)
 
-          canvas = tk.Canvas(frame, bg="#120e24", highlightthickness=0)
-          scrollbar = ttk.Scrollbar(frame, orient="vertical", command=canvas.yview)
-          inner = tk.Frame(canvas, bg="#120e24")
+          container = tk.Frame(root, bg="#090712")
+          container.pack(fill="both", expand=True, padx=12, pady=10)
 
-          inner.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
-          canvas.create_window((0, 0), window=inner, anchor="nw")
+          canvas = tk.Canvas(container, bg="#0d0a1a", highlightthickness=0)
+          scrollbar = ttk.Scrollbar(container, orient="vertical", command=canvas.yview)
+          grid_frame = tk.Frame(canvas, bg="#0d0a1a")
+
+          grid_frame.bind(
+              "<Configure>",
+              lambda e: canvas.configure(scrollregion=canvas.bbox("all"))
+          )
+          canvas.create_window((0, 0), window=grid_frame, anchor="nw")
           canvas.configure(yscrollcommand=scrollbar.set)
 
           canvas.pack(side="left", fill="both", expand=True)
           scrollbar.pack(side="right", fill="y")
 
-          cols = 3
-          for idx, (app_name, app_cmd) in enumerate(unique_apps):
-              r = idx // cols
-              c = idx % cols
-              btn = tk.Button(
-                  inner, text=app_name, width=24, height=2,
-                  bg="#1d1638", fg="#f8fafc", activebackground="#7e22ce", activeforeground="#fff",
-                  relief="flat", command=lambda cmd=app_cmd: subprocess.Popen(cmd, shell=True)
-              )
-              btn.grid(row=r, column=c, padx=6, pady=6)
+          def render_buttons(filter_text=""):
+              for w in grid_frame.winfo_children():
+                  w.destroy()
+              q = filter_text.strip().lower()
+              filtered = [(n, c) for (n, c) in apps_list if q in n.lower()]
+              cols = 3
+              for idx, (name, cmd) in enumerate(filtered):
+                  r = idx // cols
+                  c = idx % cols
+                  btn = tk.Button(
+                      grid_frame,
+                      text=name,
+                      width=25,
+                      height=2,
+                      bg="#1a1433",
+                      fg="#f1f5f9",
+                      activebackground="#7e22ce",
+                      activeforeground="#ffffff",
+                      relief="flat",
+                      cursor="hand2",
+                      command=lambda command=cmd: subprocess.Popen(command, shell=True)
+                  )
+                  btn.grid(row=r, column=c, padx=6, pady=6)
 
+          search_var.trace_add("write", lambda *args: render_buttons(search_var.get()))
+          render_buttons()
           root.mainloop()
           EOF
           chmod +x config/includes.chroot/usr/local/bin/lumix-all-apps
 
-          cat <<'EOF' > config/includes.chroot/etc/skel/Desktop/All-Apps.desktop
+          cat <<'EOF' > config/includes.chroot/etc/skel/Desktop/Lumix-All-Apps.desktop
           [Desktop Entry]
           Version=1.0
           Type=Application
           Name=All Applications (Lumix OS)
-          Comment=Show all installed applications
+          Comment=Open all installed applications in Lumix OS
           Exec=/usr/local/bin/lumix-all-apps
           Icon=view-app-grid
           Terminal=false
-          Categories=System;
+          Categories=System;Utility;
           EOF
-          chmod +x config/includes.chroot/etc/skel/Desktop/All-Apps.desktop
+          chmod +x config/includes.chroot/etc/skel/Desktop/Lumix-All-Apps.desktop
 
-      - name: 6. حذف الخلفيات الافتراضية وتطبيق المظهر الداكن وشعار الإقلاع
+          cp config/includes.chroot/etc/skel/Desktop/Lumix-All-Apps.desktop \
+             config/includes.chroot/usr/share/applications/lumix-all-apps.desktop
+
+      - name: 08 - Apply Live Chroot Customization Hook (Remove Default Wallpapers & Set Dark Theme)
         run: |
+          set -e
+          echo "=== [STEP 08] Creating live build customization hook ==="
           cd ~/lumix-os-build
           mkdir -p config/hooks/live
-          cat <<'EOF' > config/hooks/live/99-customize-lumix.hook.chroot
+
+          cat <<'EOF' > config/hooks/live/99-lumix-os-customize.hook.chroot
           #!/bin/bash
           set -e
 
-          rm -rf /usr/share/backgrounds/xfce/* /usr/share/backgrounds/images/* 2>/dev/null || true
-          cp /usr/share/backgrounds/lumix/lumix-wallpaper.png /usr/share/backgrounds/xfce/lumix-wallpaper.png 2>/dev/null || true
+          echo "Removing old stock wallpapers and placing Lumix OS wallpaper..."
+          rm -rf /usr/share/backgrounds/xfce/* /usr/share/backgrounds/images/* /usr/share/backgrounds/debian* 2>/dev/null || true
+          mkdir -p /usr/share/backgrounds/xfce
+          cp /usr/share/backgrounds/lumix/lumix-wallpaper.png /usr/share/backgrounds/xfce/lumix-wallpaper.png
 
+          echo "Setting default Plymouth theme to lumix..."
           plymouth-set-default-theme -R lumix || true
 
+          echo "Configuring dark XFCE theme, panel, and wallpaper for /etc/skel..."
           mkdir -p /etc/skel/.config/xfce4/xfconf/xfce-perchannel-xml
+
           cat <<'XML' > /etc/skel/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml
           <?xml version="1.0" encoding="UTF-8"?>
           <channel name="xfce4-desktop" version="1.0">
@@ -285,6 +454,8 @@ jobs:
                 <property name="monitor0" type="empty">
                   <property name="workspace0" type="empty">
                     <property name="last-image" type="string" value="/usr/share/backgrounds/lumix/lumix-wallpaper.png"/>
+                    <property name="color-style" type="int" value="0"/>
+                    <property name="image-style" type="int" value="5"/>
                   </property>
                 </property>
               </property>
@@ -310,7 +481,7 @@ jobs:
               <value type="int" value="1"/>
               <property name="panel-1" type="empty">
                 <property name="position" type="string" value="p=8;x=0;y=0"/>
-                <property name="length" type="uint" value="85"/>
+                <property name="length" type="uint" value="88"/>
                 <property name="size" type="uint" value="42"/>
                 <property name="plugin-ids" type="array">
                   <value type="int" value="1"/>
@@ -338,15 +509,23 @@ jobs:
           icon-theme-name=Papirus-Dark
           background=/usr/share/backgrounds/lumix/lumix-wallpaper.png
           CONF
-          EOF
-          chmod +x config/hooks/live/99-customize-lumix.hook.chroot
 
-      - name: 7. بناء ملف Lumix-OS-1.0-amd64.iso
+          if [ -d /usr/share/applications ]; then
+            APP_COUNT=$(ls -1 /usr/share/applications/*.desktop 2>/dev/null | wc -l)
+            echo "Installed desktop entries count: ${APP_COUNT}"
+          fi
+          EOF
+          chmod +x config/hooks/live/99-lumix-os-customize.hook.chroot
+
+      - name: 09 - Run Live Build ISO Compilation
         run: |
+          set -e
+          echo "=== [STEP 09] Building Lumix OS ISO image ==="
           cd ~/lumix-os-build
           sudo lb build
+          ls -lh ~/lumix-os-build/live-image-amd64.hybrid.iso
 
-      - name: 8. رفع ملف ISO للتحميل من GitHub Actions
+      - name: 10 - Rename and Upload Final Lumix OS ISO Artifact
         uses: actions/upload-artifact@v4
         with:
           name: Lumix-OS-1.0-amd64.iso
