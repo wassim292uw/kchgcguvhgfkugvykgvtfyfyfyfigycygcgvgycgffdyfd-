@@ -1,21 +1,21 @@
-name: Build Lumix OS (Verified Zorin OS Base - Unpack & Repack)
+name: Build Lumix OS Complete (Zorin OS 18 Base - Unpack & Repack ISO)
 
 on:
   workflow_dispatch:
 
 jobs:
-  build-lumix-zorin:
+  build-lumix-complete-zorin:
     runs-on: ubuntu-latest
     timeout-minutes: 180
 
     steps:
       # ========================================================================
-      # 01. تجهيز الأدوات اللازمة لفك ضغط ISO و SquashFS والتعديل وإعادة الحزم
+      # 01. تجهيز الأدوات اللازمة لفك الضغط والتعديل الرسومي وإعادة بناء الأيزو
       # ========================================================================
-      - name: 01 - Install Unpack, Root-Edit and ISO Repack Tools
+      - name: 01 - Install Unpack, Edit and ISO Repack Tools
         run: |
           set -e
-          echo "=== [01] Installing unpack, image editing, and ISO repack tools ==="
+          echo "=== [01] Installing required tools ==="
           export DEBIAN_FRONTEND=noninteractive
           sudo apt-get update -y
           sudo apt-get install -y \
@@ -34,12 +34,12 @@ jobs:
             file
 
       # ========================================================================
-      # 02. تحميل ملف Zorin OS ISO الرسمي الدقيق وفك ضغطه واستخراج SquashFS
+      # 02. تحميل Zorin OS 18 ISO وفك ضغطه واكتشاف ملف النظام المضغوط بدقة
       # ========================================================================
-      - name: 02 - Download Verified Zorin OS ISO, Unpack & Extract SquashFS
+      - name: 02 - Download Zorin OS 18 ISO, Unpack and Locate Root Image
         run: |
           set -e
-          echo "=== [02] Downloading verified Zorin OS 18 Core ISO and extracting filesystem ==="
+          echo "=== [02] Downloading Zorin OS 18 ISO and extracting contents ==="
           sudo rm -rf ~/lumix-zorin-work
           mkdir -p ~/lumix-zorin-work/iso_edit ~/lumix-zorin-work/squashfs_root ~/lumix-zorin-work/assets
 
@@ -47,17 +47,17 @@ jobs:
             "https://distro.ibiblio.org/zorinos/18/Zorin-OS-18.2-Core-64-bit.iso"
             "https://distro.ibiblio.org/zorinos/18/Zorin-OS-18.1-Core-64-bit.iso"
             "https://distro.ibiblio.org/zorinos/18/Zorin-OS-18-Core-64-bit.iso"
+            "https://mirror.kumi.systems/zorinos/18/Zorin-OS-18.2-Core-64-bit.iso"
             "https://mirror.kumi.systems/zorinos/18/Zorin-OS-18.1-Core-64-bit.iso"
-            "https://mirror.kumi.systems/zorinos/18/Zorin-OS-18-Core-64-bit.iso"
           )
 
           DOWNLOADED=0
           for url in "${ZORIN_ISO_URLS[@]}"; do
-            echo "Trying verified Zorin OS ISO URL: $url"
+            echo "Downloading from: $url"
             rm -f ~/lumix-zorin-work/zorin-base.iso
             if curl -fSL --retry 3 --retry-delay 5 "$url" -o ~/lumix-zorin-work/zorin-base.iso; then
               if [ -s ~/lumix-zorin-work/zorin-base.iso ] && file ~/lumix-zorin-work/zorin-base.iso | grep -qiE "ISO 9660|DOS/MBR boot sector"; then
-                echo "Successfully downloaded verified Zorin OS ISO from: $url"
+                echo "Verified ISO downloaded: $url"
                 DOWNLOADED=1
                 break
               fi
@@ -65,28 +65,39 @@ jobs:
           done
 
           if [ "$DOWNLOADED" -ne 1 ]; then
-            echo "ERROR: Could not download a valid Zorin OS ISO from verified mirrors!"
+            echo "ERROR: Failed to download a valid Zorin OS 18 ISO!"
             exit 1
           fi
 
           ls -lh ~/lumix-zorin-work/zorin-base.iso
           7z x ~/lumix-zorin-work/zorin-base.iso -o~/lumix-zorin-work/iso_edit -y
 
-          echo "Listing extracted ISO top directories and casper/squashfs files..."
+          echo "=== Inspecting extracted ISO structure ==="
           ls -la ~/lumix-zorin-work/iso_edit
-          ls -la ~/lumix-zorin-work/iso_edit/casper 2>/dev/null || true
+          if [ -d ~/lumix-zorin-work/iso_edit/casper ]; then
+            ls -lh ~/lumix-zorin-work/iso_edit/casper
+          fi
 
-          SQUASH_FILE=$(find ~/lumix-zorin-work/iso_edit -type f -name "*.squashfs" | head -n 1)
-          if [ -z "$SQUASH_FILE" ]; then
-            echo "ERROR: No .squashfs file found inside extracted Zorin OS ISO!"
+          # البحث عن ملف squashfs أو أي ملف يقبله unsquashfs داخل المجلد المفكوك
+          ROOT_IMG=""
+          for candidate in $(find ~/lumix-zorin-work/iso_edit -type f \( -name "*.squashfs" -o -name "*.img" \) | sort); do
+            if sudo unsquashfs -s "$candidate" >/dev/null 2>&1; then
+              ROOT_IMG="$candidate"
+              break
+            fi
+          done
+
+          if [ -z "$ROOT_IMG" ]; then
+            echo "ERROR: Could not locate a squashfs image inside extracted ISO!"
             exit 1
           fi
 
-          echo "Extracting squashfs root filesystem from: $SQUASH_FILE"
-          sudo unsquashfs -d ~/lumix-zorin-work/squashfs_root "$SQUASH_FILE"
+          echo "$ROOT_IMG" | sudo tee ~/lumix-zorin-work/root_img_path.txt >/dev/null
+          echo "Unpacking squashfs image: $ROOT_IMG"
+          sudo unsquashfs -d ~/lumix-zorin-work/squashfs_root "$ROOT_IMG"
 
       # ========================================================================
-      # 03. توليد شعار الهرم وخلفية النظام وشاشة الإقلاع السوداء وصور المثبت
+      # 03. توليد شعار الهرم وشاشة الإقلاع السوداء وخلفيات الهرم وصور المثبت
       # ========================================================================
       - name: 03 - Generate Pyramid Logos, Black Boot Splash & Installer Slides
         run: |
@@ -95,7 +106,7 @@ jobs:
           ASSETS=~/lumix-zorin-work/assets
           ROOTFS=~/lumix-zorin-work/squashfs_root
 
-          # 1. شعار الهرم الشفاف (للشعار، شريط المهام، الإعدادات، وموجه الأوامر)
+          # 1. شعار الهرم الشفاف (لشريط المهام، القائمة، الإعدادات، وموجه الأوامر)
           convert -size 256x256 xc:none \
             -fill none -stroke "#38bdf8" -strokewidth 10 \
             -draw "polygon 128,20 20,218 236,218" \
@@ -129,7 +140,7 @@ jobs:
             -fill "#c084fc" -pointsize 26 -annotate +0+378 "Dark Prism Edition" \
             "$ASSETS/lumix-wallpaper.png"
 
-          # 4. صور شرائح المثبت (بما فيها المرحلة الأخيرة عند نسخ الملفات وتحميل النظام)
+          # 4. صور مراحل المثبت (وخصوصاً المرحلة الأخيرة عند نسخ الملفات وتحميل النظام)
           convert "$ASSETS/lumix-wallpaper.png" \
             -gravity north -fill "#ffffff" -pointsize 44 -annotate +0+45 "Lumix OS Installer - Installing System" \
             -gravity south -fill "#38bdf8" -pointsize 32 -annotate +0+45 "Copying Lumix OS Files & Loading System..." \
@@ -143,21 +154,25 @@ jobs:
           sudo mkdir -p \
             "$ROOTFS/usr/share/backgrounds/lumix" \
             "$ROOTFS/usr/share/pixmaps/lumix" \
-            "$ROOTFS/usr/share/plymouth/themes/lumix"
+            "$ROOTFS/usr/share/plymouth/themes/lumix" \
+            "$ROOTFS/usr/share/installer/lumix/slides"
 
           sudo cp "$ASSETS/lumix-wallpaper.png" "$ROOTFS/usr/share/backgrounds/lumix/lumix-wallpaper.png"
           sudo cp "$ASSETS/lumix-pyramid-icon.png" "$ROOTFS/usr/share/pixmaps/lumix/lumix-pyramid.png"
           sudo cp "$ASSETS/lumix-boot-black.png" "$ROOTFS/usr/share/plymouth/themes/lumix/splash.png"
+          sudo cp "$ASSETS/installer-stage-final.png" "$ROOTFS/usr/share/installer/lumix/slides/stage-final.png"
+          sudo cp "$ASSETS/installer-stage-done.png" "$ROOTFS/usr/share/installer/lumix/slides/stage-done.png"
 
       # ========================================================================
-      # 04. مسح شاشة إقلاع Zorin القديمة وتفعيل شاشة LumixOS السوداء بالدائرة الدوارة
+      # 04. مسح شاشة الإقلاع الافتراضية وتفعيل شاشة LumixOS السوداء بالدائرة الدوارة
       # ========================================================================
-      - name: 04 - Erase Default Zorin Boot Splash & Install LumixOS Black Splash
+      - name: 04 - Erase Default Boot Splash & Install LumixOS Black Splash
         run: |
           set -e
-          echo "=== [04] Replacing Zorin Plymouth splash with LumixOS black pyramid splash ==="
+          echo "=== [04] Replacing default Plymouth splash with LumixOS black splash ==="
           ROOTFS=~/lumix-zorin-work/squashfs_root
 
+          sudo mkdir -p "$ROOTFS/usr/share/plymouth/themes/lumix"
           sudo find "$ROOTFS/usr/share/plymouth/themes" -mindepth 1 -maxdepth 1 \
             ! -name "lumix" ! -name "details" ! -name "text" -exec rm -rf {} + 2>/dev/null || true
 
@@ -207,15 +222,16 @@ jobs:
           sudo ln -sf /usr/share/plymouth/themes/lumix/lumix.plymouth "$ROOTFS/etc/alternatives/default.plymouth"
 
       # ========================================================================
-      # 05. تغيير النظام من الجذور (الاسم والشعار في الإعدادات والمثبت وموجه الأوامر)
+      # 05. تغيير النظام من الجذور (الاسم والشعار في الإعدادات والملفات والمثبت)
       # ========================================================================
-      - name: 05 - Deep Root Rebranding (Erase Zorin Name/Logos & Rebrand Installer)
+      - name: 05 - Deep Root Rebranding (Erase Old Names/Logos & Rebrand Installer)
         run: |
           set -e
-          echo "=== [05] Deep root rebranding from Zorin OS to Lumix OS ==="
+          echo "=== [05] Deep root rebranding to Lumix OS ==="
           ROOTFS=~/lumix-zorin-work/squashfs_root
           ASSETS=~/lumix-zorin-work/assets
 
+          # مسح الخلفيات القديمة واستبدالها بخلفية الهرم
           sudo rm -rf "$ROOTFS/usr/share/backgrounds/"*.jpg \
                       "$ROOTFS/usr/share/backgrounds/"*.png \
                       "$ROOTFS/usr/share/backgrounds/zorin"* \
@@ -226,6 +242,7 @@ jobs:
             sudo cp "$ASSETS/lumix-wallpaper.png" "$bg" 2>/dev/null || true
           done
 
+          # استبدال شعارات النظام في الإعدادات و pixmaps و icons بشعار الهرم
           for logo_target in \
             "$ROOTFS/usr/share/pixmaps/zorin-logo.png" \
             "$ROOTFS/usr/share/pixmaps/ubuntu-logo.png" \
@@ -235,14 +252,12 @@ jobs:
             sudo cp "$ASSETS/lumix-pyramid-icon.png" "$logo_target" 2>/dev/null || true
           done
 
-          sudo find "$ROOTFS/usr/share/icons" -name "distributor-logo*" -o -name "zorin-logo*" -o -name "start-here*" 2>/dev/null | while read -r icon_f; do
-            if [ -f "$icon_f" ]; then
-              sudo cp "$ASSETS/lumix-pyramid-icon.png" "$icon_f" 2>/dev/null || true
-            fi
+          sudo find "$ROOTFS/usr/share/icons" \( -name "distributor-logo*" -o -name "zorin-logo*" -o -name "start-here*" \) -type f 2>/dev/null | while read -r icon_f; do
+            sudo cp "$ASSETS/lumix-pyramid-icon.png" "$icon_f" 2>/dev/null || true
           done
 
+          # تحديث ملفات هوية النظام
           echo "lumix-os" | sudo tee "$ROOTFS/etc/hostname" >/dev/null
-
           cat <<'EOF' | sudo tee "$ROOTFS/etc/os-release" >/dev/null
           PRETTY_NAME="Lumix OS 1.0"
           NAME="Lumix OS"
@@ -260,6 +275,7 @@ jobs:
           DISTRIB_DESCRIPTION="Lumix OS 1.0"
           EOF
 
+          # تحديث شرائح المثبت ونصوصه بما فيها المراحل الأخيرة
           if [ -d "$ROOTFS/usr/share/ubiquity-slideshow" ]; then
             sudo find "$ROOTFS/usr/share/ubiquity-slideshow" -type f \( -name "*.png" -o -name "*.jpg" \) 2>/dev/null | while read -r slide_img; do
               sudo cp "$ASSETS/installer-stage-final.png" "$slide_img" 2>/dev/null || true
@@ -281,6 +297,7 @@ jobs:
             fi
           done
 
+          # تغيير اسم موجه الأوامر وأيقونته إلى Lumix Terminal بشعار الهرم
           for term_f in "$ROOTFS/usr/share/applications/"*terminal*.desktop; do
             if [ -f "$term_f" ]; then
               sudo sed -i 's/^Name=.*/Name=Lumix Terminal/' "$term_f"
@@ -290,12 +307,12 @@ jobs:
           done
 
       # ========================================================================
-      # 06. إضافة مشغّل البحث المتطور وجميع التطبيقات + ضبط سطح المكتب والـ Dock بالوسط
+      # 06. شريط المهام في الوسط مع الهرم وبحث متطور + أكثر من 45 تطبيقاً
       # ========================================================================
-      - name: 06 - Configure Centered Pyramid Dock, Advanced Search & Extra Apps
+      - name: 06 - Configure Centered Pyramid Dock, Advanced Search & 45+ Apps
         run: |
           set -e
-          echo "=== [06] Setting up All-Apps Search Launcher, centered dock & extra apps ==="
+          echo "=== [06] Setting up All-Apps Search Launcher, centered dock & 45+ apps ==="
           ROOTFS=~/lumix-zorin-work/squashfs_root
 
           sudo mkdir -p "$ROOTFS/usr/local/bin" "$ROOTFS/etc/skel/Desktop" "$ROOTFS/usr/share/applications" "$ROOTFS/etc/dconf/db/local.d"
@@ -467,14 +484,15 @@ jobs:
           sudo umount -lf "$ROOTFS/dev" "$ROOTFS/proc" "$ROOTFS/sys" 2>/dev/null || true
 
       # ========================================================================
-      # 07. تحديث initrd وقوائم إقلاع الأيزو وإعادة ضغط SquashFS وحزم ISO النهائي
+      # 07. تحديث initrd وقوائم الإقلاع وإعادة ضغط SquashFS وحزم ISO النهائي
       # ========================================================================
-      - name: 07 - Update Initrd & Boot Menus, Repack SquashFS and Build ISO
+      - name: 07 - Update Boot Menus, Repack SquashFS and Build Final ISO
         run: |
           set -e
           echo "=== [07] Updating boot menus, repacking SquashFS, and building Lumix OS ISO ==="
           ISO_DIR=~/lumix-zorin-work/iso_edit
           ROOTFS=~/lumix-zorin-work/squashfs_root
+          ORIG_IMG=$(cat ~/lumix-zorin-work/root_img_path.txt)
 
           NEW_INITRD=$(ls "$ROOTFS/boot/initrd.img-"* 2>/dev/null | head -n 1)
           OLD_INITRD=$(find "$ISO_DIR/casper" -name "initrd*" 2>/dev/null | head -n 1)
@@ -488,9 +506,8 @@ jobs:
             sudo sed -i 's/Zorin/Lumix OS/g' "$cfg" || true
           done
 
-          OLD_SQUASH=$(find "$ISO_DIR" -type f -name "*.squashfs" | head -n 1)
-          sudo rm -f "$OLD_SQUASH"
-          sudo mksquashfs "$ROOTFS" "$OLD_SQUASH" -comp xz -b 1048576 -noappend
+          sudo rm -f "$ORIG_IMG"
+          sudo mksquashfs "$ROOTFS" "$ORIG_IMG" -comp xz -b 1048576 -noappend
 
           if [ -f "$ISO_DIR/md5sum.txt" ]; then
             (cd "$ISO_DIR" && find . -type f ! -name "md5sum.txt" -exec md5sum {} + | sudo tee md5sum.txt >/dev/null)
