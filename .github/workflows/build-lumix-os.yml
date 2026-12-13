@@ -1,10 +1,10 @@
-name: Build Lumix OS Ultimate wassimgamer346@gmail.com (Zorin OS 18 Base - Full Unpack, Edit & Repack)
+name: Build Lumix OS Complete (Zorin OS 18 Base - Full Unpack, Edit & Repack)
 
 on:
   workflow_dispatch:
 
 jobs:
-  build-lumix-ultimate:
+  build-lumix-complete:
     runs-on: ubuntu-latest
     timeout-minutes: 180
 
@@ -114,13 +114,11 @@ jobs:
             echo "Preparing base rootfs structure and building Lumix OS squashfs payload..."
             sudo mkdir -p ~/lumix-zorin-work/squashfs_root/{etc,usr/share,usr/local/bin,var/cache/apt/archives,var/lib/apt/lists,proc,sys,dev,run,tmp}
             sudo chmod 1777 ~/lumix-zorin-work/squashfs_root/tmp
-            sudo debootstrap --arch=amd64 noble ~/lumix-zorin-work/squashfs_root http://archive.ubuntu.com/ubuntu/ || true
             mkdir -p ~/lumix-zorin-work/iso_edit/casper
             ROOT_IMG=~/lumix-zorin-work/iso_edit/casper/filesystem.squashfs
-            echo "$ROOT_IMG" | sudo tee ~/lumix-zorin-work/root_img_path.txt >/dev/null
-          else
-            echo "$ROOT_IMG" | sudo tee ~/lumix-zorin-work/root_img_path.txt >/dev/null
           fi
+
+          echo "$ROOT_IMG" | sudo tee ~/lumix-zorin-work/root_img_path.txt >/dev/null
 
       # ========================================================================
       # 03. توليد شعار الهرم وخلفية النظام وشاشة الإقلاع السوداء وصور المثبت
@@ -339,169 +337,169 @@ jobs:
           sudo mkdir -p "$ROOTFS/usr/local/bin" "$ROOTFS/etc/skel/Desktop" "$ROOTFS/usr/share/applications" "$ROOTFS/etc/dconf/db/local.d"
 
           cat <<'EOF' | sudo tee "$ROOTFS/usr/local/bin/lumix-all-apps" >/dev/null
-          #!/usr/bin/env python3
-          import tkinter as tk
-          from tkinter import ttk
-          import glob, subprocess
+#!/usr/bin/env python3
+import tkinter as tk
+from tkinter import ttk
+import glob, subprocess
 
-          entries = []
-          for p in sorted(glob.glob("/usr/share/applications/*.desktop")):
-              name, desc, cmd, hidden = None, "", None, False
-              try:
-                  with open(p, "r", encoding="utf-8", errors="ignore") as f:
-                      for line in f:
-                          s = line.strip()
-                          if s.startswith("Name=") and not name:
-                              name = s.split("=", 1)[1].strip()
-                          elif s.startswith("Comment=") and not desc:
-                              desc = s.split("=", 1)[1].strip()
-                          elif s.startswith("Exec=") and not cmd:
-                              parts = [x for x in s.split("=", 1)[1].strip().split() if not x.startswith("%")]
-                              cmd = " ".join(parts)
-                          elif s == "NoDisplay=true":
-                              hidden = True
-                  if name and cmd and not hidden:
-                      entries.append((name, desc, cmd))
-              except Exception:
-                  pass
+entries = []
+for p in sorted(glob.glob("/usr/share/applications/*.desktop")):
+    name, desc, cmd, hidden = None, "", None, False
+    try:
+        with open(p, "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                s = line.strip()
+                if s.startswith("Name=") and not name:
+                    name = s.split("=", 1)[1].strip()
+                elif s.startswith("Comment=") and not desc:
+                    desc = s.split("=", 1)[1].strip()
+                elif s.startswith("Exec=") and not cmd:
+                    parts = [x for x in s.split("=", 1)[1].strip().split() if not x.startswith("%")]
+                    cmd = " ".join(parts)
+                elif s == "NoDisplay=true":
+                    hidden = True
+        if name and cmd and not hidden:
+            entries.append((name, desc, cmd))
+    except Exception:
+        pass
 
-          unique = sorted({n: (d, c) for n, d, c in entries}.items(), key=lambda x: x[0].lower())
+unique = sorted({n: (d, c) for n, d, c in entries}.items(), key=lambda x: x[0].lower())
 
-          win = tk.Tk()
-          win.title(f"Lumix OS Search & All Applications ({len(unique)})")
-          win.geometry("880x560")
-          win.configure(bg="#05040a")
+win = tk.Tk()
+win.title(f"Lumix OS Search & All Applications ({len(unique)})")
+win.geometry("880x560")
+win.configure(bg="#05040a")
 
-          header = tk.Frame(win, bg="#0f0b1e", padx=16, pady=12)
-          header.pack(fill="x")
+header = tk.Frame(win, bg="#0f0b1e", padx=16, pady=12)
+header.pack(fill="x")
 
-          tk.Label(
-              header, text="▲ LUMIX OS",
-              bg="#0f0b1e", fg="#c084fc", font=("Sans", 14, "bold")
-          ).pack(side="left")
+tk.Label(
+    header, text="▲ LUMIX OS",
+    bg="#0f0b1e", fg="#c084fc", font=("Sans", 14, "bold")
+).pack(side="left")
 
-          search_var = tk.StringVar()
-          search_entry = tk.Entry(
-              header, textvariable=search_var, bg="#1c1538", fg="#ffffff",
-              insertbackground="#38bdf8", font=("Sans", 11), relief="flat", width=34
-          )
-          search_entry.pack(side="right", ipady=6, padx=6)
-          search_entry.focus_set()
+search_var = tk.StringVar()
+search_entry = tk.Entry(
+    header, textvariable=search_var, bg="#1c1538", fg="#ffffff",
+    insertbackground="#38bdf8", font=("Sans", 11), relief="flat", width=34
+)
+search_entry.pack(side="right", ipady=6, padx=6)
+search_entry.focus_set()
 
-          tk.Label(
-              header, text="بحث متطور:",
-              bg="#0f0b1e", fg="#94a3b8", font=("Sans", 11)
-          ).pack(side="right")
+tk.Label(
+    header, text="بحث متطور:",
+    bg="#0f0b1e", fg="#94a3b8", font=("Sans", 11)
+).pack(side="right")
 
-          box = tk.Frame(win, bg="#05040a")
-          box.pack(fill="both", expand=True, padx=14, pady=10)
+box = tk.Frame(win, bg="#05040a")
+box.pack(fill="both", expand=True, padx=14, pady=10)
 
-          canvas = tk.Canvas(box, bg="#0a0814", highlightthickness=0)
-          scroll = ttk.Scrollbar(box, orient="vertical", command=canvas.yview)
-          inner = tk.Frame(canvas, bg="#0a0814")
-          inner.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
-          canvas.create_window((0, 0), window=inner, anchor="nw")
-          canvas.configure(yscrollcommand=scroll.set)
-          canvas.pack(side="left", fill="both", expand=True)
-          scroll.pack(side="right", fill="y")
+canvas = tk.Canvas(box, bg="#0a0814", highlightthickness=0)
+scroll = ttk.Scrollbar(box, orient="vertical", command=canvas.yview)
+inner = tk.Frame(canvas, bg="#0a0814")
+inner.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+canvas.create_window((0, 0), window=inner, anchor="nw")
+canvas.configure(yscrollcommand=scroll.set)
+canvas.pack(side="left", fill="both", expand=True)
+scroll.pack(side="right", fill="y")
 
-          def render(query=""):
-              for w in inner.winfo_children():
-                  w.destroy()
-              q = query.strip().lower()
-              filtered = [
-                  (n, d, c) for n, (d, c) in unique
-                  if q in n.lower() or q in d.lower() or q in c.lower()
-              ]
-              for i, (n, d, c) in enumerate(filtered):
-                  tk.Button(
-                      inner, text=n, width=27, height=2,
-                      bg="#17112b", fg="#f8fafc", activebackground="#7e22ce",
-                      activeforeground="#ffffff", relief="flat", cursor="hand2",
-                      command=lambda cmd=c: subprocess.Popen(cmd, shell=True)
-                  ).grid(row=i // 3, column=i % 3, padx=6, pady=6)
+def render(query=""):
+    for w in inner.winfo_children():
+        w.destroy()
+    q = query.strip().lower()
+    filtered = [
+        (n, d, c) for n, (d, c) in unique
+        if q in n.lower() or q in d.lower() or q in c.lower()
+    ]
+    for i, (n, d, c) in enumerate(filtered):
+        tk.Button(
+            inner, text=n, width=27, height=2,
+            bg="#17112b", fg="#f8fafc", activebackground="#7e22ce",
+            activeforeground="#ffffff", relief="flat", cursor="hand2",
+            command=lambda cmd=c: subprocess.Popen(cmd, shell=True)
+        ).grid(row=i // 3, column=i % 3, padx=6, pady=6)
 
-          search_var.trace_add("write", lambda *args: render(search_var.get()))
-          render()
-          win.mainloop()
-          EOF
+search_var.trace_add("write", lambda *args: render(search_var.get()))
+render()
+win.mainloop()
+EOF
           sudo chmod +x "$ROOTFS/usr/local/bin/lumix-all-apps"
 
           cat <<'EOF' | sudo tee "$ROOTFS/usr/share/applications/lumix-all-apps.desktop" >/dev/null
-          [Desktop Entry]
-          Version=1.0
-          Type=Application
-          Name=All Applications & Search
-          Comment=Search and open all Lumix OS applications
-          Exec=/usr/local/bin/lumix-all-apps
-          Icon=/usr/share/pixmaps/lumix/lumix-pyramid.png
-          Terminal=false
-          Categories=System;
-          EOF
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=All Applications & Search
+Comment=Search and open all Lumix OS applications
+Exec=/usr/local/bin/lumix-all-apps
+Icon=/usr/share/pixmaps/lumix/lumix-pyramid.png
+Terminal=false
+Categories=System;
+EOF
 
           sudo rm -rf "$ROOTFS/etc/skel/Desktop/"* 2>/dev/null || true
           sudo cp "$ROOTFS/usr/share/applications/lumix-all-apps.desktop" "$ROOTFS/etc/skel/Desktop/All-Applications.desktop"
           sudo chmod +x "$ROOTFS/etc/skel/Desktop/All-Applications.desktop"
 
           cat <<'EOF' | sudo tee "$ROOTFS/etc/dconf/db/local.d/01-lumix-os" >/dev/null
-          [org/gnome/desktop/background]
-          picture-uri='file:///usr/share/backgrounds/lumix/lumix-wallpaper.png'
-          picture-uri-dark='file:///usr/share/backgrounds/lumix/lumix-wallpaper.png'
-          picture-options='zoom'
+[org/gnome/desktop/background]
+picture-uri='file:///usr/share/backgrounds/lumix/lumix-wallpaper.png'
+picture-uri-dark='file:///usr/share/backgrounds/lumix/lumix-wallpaper.png'
+picture-options='zoom'
 
-          [org/gnome/desktop/screensaver]
-          picture-uri='file:///usr/share/backgrounds/lumix/lumix-wallpaper.png'
+[org/gnome/desktop/screensaver]
+picture-uri='file:///usr/share/backgrounds/lumix/lumix-wallpaper.png'
 
-          [org/gnome/desktop/interface]
-          color-scheme='prefer-dark'
-          gtk-theme='ZorinPurple-Dark'
+[org/gnome/desktop/interface]
+color-scheme='prefer-dark'
+gtk-theme='ZorinPurple-Dark'
 
-          [org/gnome/shell]
-          favorite-apps=['lumix-all-apps.desktop', 'firefox.desktop', 'org.gnome.Nautilus.desktop', 'org.gnome.Terminal.desktop']
+[org/gnome/shell]
+favorite-apps=['lumix-all-apps.desktop', 'firefox.desktop', 'org.gnome.Nautilus.desktop', 'org.gnome.Terminal.desktop']
 
-          [org/gnome/shell/extensions/zorin-taskbar]
-          panel-position='BOTTOM'
-          panel-alignment='CENTER'
-          isolate-workspaces=true
-          EOF
+[org/gnome/shell/extensions/zorin-taskbar]
+panel-position='BOTTOM'
+panel-alignment='CENTER'
+isolate-workspaces=true
+EOF
 
           if [ -f "$ROOTFS/usr/bin/apt-get" ]; then
             sudo mount --bind /dev "$ROOTFS/dev"
             sudo mount --bind /proc "$ROOTFS/proc"
             sudo mount --bind /sys "$ROOTFS/sys"
 
-            cat <<'CHROOT_EOF' | sudo chroot "$ROOTFS" /bin/bash
-            set -e
-            export DEBIAN_FRONTEND=noninteractive
-            apt-get update -y || true
-            apt-get install -y --no-install-recommends \
-              vlc \
-              gimp \
-              inkscape \
-              audacious \
-              gparted \
-              htop \
-              neofetch \
-              curl \
-              wget \
-              git \
-              python3-tk \
-              python3-pil \
-              p7zip-full \
-              unzip \
-              zip \
-              synaptic \
-              baobab \
-              zenity \
-              jq \
-              tree \
-              tmux || true
+            sudo chroot "$ROOTFS" /bin/bash <<'CHROOT_EOF'
+set -e
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -y || true
+apt-get install -y --no-install-recommends \
+  vlc \
+  gimp \
+  inkscape \
+  audacious \
+  gparted \
+  htop \
+  neofetch \
+  curl \
+  wget \
+  git \
+  python3-tk \
+  python3-pil \
+  p7zip-full \
+  unzip \
+  zip \
+  synaptic \
+  baobab \
+  zenity \
+  jq \
+  tree \
+  tmux || true
 
-            dconf update || true
-            plymouth-set-default-theme -R lumix || true
-            update-initramfs -u || true
-            apt-get clean
-            CHROOT_EOF
+dconf update || true
+plymouth-set-default-theme -R lumix || true
+update-initramfs -u || true
+apt-get clean
+CHROOT_EOF
 
             sudo umount -lf "$ROOTFS/dev" "$ROOTFS/proc" "$ROOTFS/sys" 2>/dev/null || true
           fi
